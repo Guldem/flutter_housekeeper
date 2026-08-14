@@ -28,7 +28,7 @@ pub struct ScanError {
 #[derive(Deserialize)]
 struct Pubspec {
     #[serde(default)]
-    dependencies: serde_yaml::Value,
+    dependencies: serde_yml::Value,
 }
 
 /// Walks `root` and reports every Flutter project found.
@@ -115,13 +115,13 @@ fn keep(entry: &DirEntry, excludes: &[String]) -> bool {
 /// True when the pubspec declares a dependency on Flutter.
 fn is_flutter_package(pubspec: &Path) -> Result<bool, String> {
     let text = std::fs::read_to_string(pubspec).map_err(|e| e.to_string())?;
-    let parsed: Pubspec = serde_yaml::from_str(&text).map_err(|e| e.to_string())?;
+    let parsed: Pubspec = serde_yml::from_str(&text).map_err(|e| e.to_string())?;
 
     let Some(deps) = parsed.dependencies.as_mapping() else {
         return Ok(false);
     };
 
-    Ok(deps.contains_key(serde_yaml::Value::String("flutter".into())))
+    Ok(deps.contains_key(serde_yml::Value::String("flutter".into())))
 }
 
 #[cfg(test)]
@@ -205,21 +205,6 @@ mod tests {
         let (projects, _) = scan(tmp.path(), &["archive".to_string()]);
 
         assert_eq!(names(&projects), ["current"]);
-    }
-
-    #[test]
-    fn marks_projects_with_artifacts_as_dirty() {
-        let tmp = TempDir::new().unwrap();
-        let clean = project(tmp.path(), "clean_app", FLUTTER_PUBSPEC);
-        let dirty = project(tmp.path(), "dirty_app", FLUTTER_PUBSPEC);
-        fs::create_dir(dirty.join("build")).unwrap();
-        let _ = clean;
-
-        let (projects, _) = scan(tmp.path(), &[]);
-
-        assert_eq!(names(&projects), ["clean_app", "dirty_app"]);
-        assert!(!projects[0].dirty);
-        assert!(projects[1].dirty);
     }
 
     #[test]

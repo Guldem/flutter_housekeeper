@@ -23,9 +23,13 @@ pub struct Locations {
     pub pub_cache: PathBuf,
 }
 
+pub fn home_dir() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+}
+
 impl Locations {
     pub fn detect() -> Self {
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let home = home_dir();
         Self {
             derived_data: home.join("Library/Developer/Xcode/DerivedData"),
             fvm_versions: home.join("fvm/versions"),
@@ -286,7 +290,7 @@ fn misc(locations: &Locations, include_pub_cache: bool) -> Vec<Target> {
             Action::Command {
                 program: "pod".into(),
                 args: vec!["cache".into(), "clean".into(), "--all".into()],
-                cwd: dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")),
+                cwd: home_dir(),
             },
             Scope::Global,
         ));
@@ -311,7 +315,7 @@ fn misc(locations: &Locations, include_pub_cache: bool) -> Vec<Target> {
                         "clean".into(),
                         "--force".into(),
                     ],
-                    cwd: dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")),
+                    cwd: home_dir(),
                 },
                 Scope::Global,
             )

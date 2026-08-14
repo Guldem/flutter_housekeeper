@@ -123,7 +123,7 @@ impl Guard {
     }
 }
 
-fn canon_eq(a: &Path, b: &Path) -> bool {
+pub fn canon_eq(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,

@@ -1,7 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
+use crate::discover::global::home_dir;
 use crate::safety::Guard;
 use crate::target::{Action, Target};
 
@@ -72,7 +73,9 @@ impl Executor {
     pub fn reclaim(&self, target: &Target) -> Result<(), String> {
         match &target.action {
             Action::FlutterClean { uses_fvm } => self.flutter_clean(&target.path, *uses_fvm),
-            Action::FvmRemove { version } => self.runner.run("fvm", &["remove", version], &home()),
+            Action::FvmRemove { version } => {
+                self.runner.run("fvm", &["remove", version], &home_dir())
+            }
             Action::Command { program, args, cwd } => {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 self.runner.run(program, &args, cwd)
@@ -107,10 +110,6 @@ impl Executor {
 
         self.runner.run(&self.flutter_bin, &["clean"], dir)
     }
-}
-
-fn home() -> PathBuf {
-    dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }
 
 /// Reclaims every target across `concurrency` workers, reporting progress on
@@ -153,6 +152,7 @@ pub fn reclaim_all(
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::path::PathBuf;
     use std::sync::mpsc;
 
     use crate::target::{Scope, Target};

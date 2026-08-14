@@ -104,37 +104,6 @@ fn ensure_flutter(bin: &str) -> Result<()> {
     }
 }
 
-/// Collects every target for the current configuration.
-fn collect(config: &Config, global: bool, locations: &Locations) -> (Vec<Target>, Vec<String>) {
-    let (projects, scan_errors) = discover::scan(&config.scan_root, &config.exclude);
-
-    let mut targets: Vec<Target> = projects
-        .iter()
-        .flat_map(|p| discover::artifacts::for_project(p, &config.scan_root, &projects))
-        .collect();
-
-    targets.extend(discover::artifacts::orphans(
-        &config.scan_root,
-        &projects,
-        &config.exclude,
-    ));
-
-    if global {
-        targets.extend(discover::global::discover(
-            locations,
-            &config.usage_roots,
-            config.include_pub_cache,
-        ));
-    }
-
-    let errors = scan_errors
-        .into_iter()
-        .map(|e| format!("{}: {}", e.path.display(), e.message))
-        .collect();
-
-    (targets, errors)
-}
-
 /// Measures targets in place, so sizes can be printed outside the TUI.
 fn measure(targets: &mut [Target]) {
     let jobs = targets
@@ -157,11 +126,10 @@ fn measure(targets: &mut [Target]) {
     });
 }
 
-/// Rows printed per group before the rest are summarised.
 const PREVIEW_ROWS: usize = 8;
 
 fn dry_run(config: &Config, global: bool, locations: &Locations, verbose: bool) -> Result<usize> {
-    let (mut targets, errors) = collect(config, global, locations);
+    let (mut targets, errors) = discover::collect(config, global, locations);
     measure(&mut targets);
     report(&errors);
 
@@ -249,7 +217,7 @@ fn headless(
     locations: &Locations,
     executor: &Executor,
 ) -> Result<usize> {
-    let (mut targets, errors) = collect(config, global, locations);
+    let (mut targets, errors) = discover::collect(config, global, locations);
     report(&errors);
 
     targets.retain(|t| t.safety == Safety::Safe);

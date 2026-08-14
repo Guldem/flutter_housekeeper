@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 use super::Project;
+use crate::safety::canon_eq;
 use crate::target::{Action, Scope, Target};
 
 /// Artifact directories that can appear outside a Flutter package, typically in
@@ -33,9 +34,7 @@ pub fn group_for(path: &Path, scan_root: &Path, known_projects: &[Project]) -> (
     let scan_root_is_git = scan_root.join(".git").exists();
     let scan_root_is_project = scan_root_is_git
         || scan_root.join("pubspec.yaml").is_file()
-        || known_projects
-            .iter()
-            .any(|p| p.path.canonicalize().unwrap_or_else(|_| p.path.clone()) == scan_root);
+        || known_projects.iter().any(|p| canon_eq(&p.path, &scan_root));
 
     if path == scan_root {
         let name = scan_root
@@ -90,10 +89,7 @@ pub fn group_for(path: &Path, scan_root: &Path, known_projects: &[Project]) -> (
 
     // 2. Look for highest ancestor that is a known Flutter project
     for anc in &ancestors {
-        if known_projects
-            .iter()
-            .any(|p| p.path.canonicalize().unwrap_or_else(|_| p.path.clone()) == *anc)
-        {
+        if known_projects.iter().any(|p| canon_eq(&p.path, anc)) {
             let group_name = anc
                 .strip_prefix(&scan_root)
                 .unwrap_or(anc)
@@ -231,21 +227,19 @@ fn find_cxx_dirs(root: &Path) -> Vec<PathBuf> {
 }
 
 fn is_project_artifact(path: &Path, projects: &[Project]) -> bool {
-    let path_canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     for project in projects {
-        let p_canon = project
-            .path
-            .canonicalize()
-            .unwrap_or_else(|_| project.path.clone());
-        if path_canon == p_canon.join("build")
-            || path_canon == p_canon.join(".dart_tool")
-            || path_canon == p_canon.join(".gradle")
-            || path_canon == p_canon.join("android/.gradle")
+        if canon_eq(path, &project.path.join("build"))
+            || canon_eq(path, &project.path.join(".dart_tool"))
+            || canon_eq(path, &project.path.join(".gradle"))
+            || canon_eq(path, &project.path.join("android/.gradle"))
         {
             return true;
         }
-        if path_canon.starts_with(p_canon.join("android"))
-            && path_canon.file_name().is_some_and(|n| n == ".cxx")
+        let android_dir = project.path.join("android");
+        if let (Ok(canon_path), Ok(canon_android)) =
+            (path.canonicalize(), android_dir.canonicalize())
+            && canon_path.starts_with(canon_android)
+            && canon_path.file_name().is_some_and(|n| n == ".cxx")
         {
             return true;
         }

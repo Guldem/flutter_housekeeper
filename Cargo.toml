@@ -1,6 +1,6 @@
 [package]
 name = "flutter_housekeeper"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Find and reclaim the disk space Flutter projects and mobile tooling caches leave behind"
 license = "MIT"
@@ -19,7 +19,7 @@ plist = "1.10.0"
 ratatui = "0.30.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-serde_yaml = "0.9.34"
+serde_yml = "0.0.12"
 toml = "1.1.4"
 walkdir = "2.5.0"
 

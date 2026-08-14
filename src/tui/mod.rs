@@ -68,35 +68,11 @@ impl App {
         let scan_config = config.clone();
 
         std::thread::spawn(move || {
-            let mut targets = Vec::new();
-            let mut projects = Vec::new();
-
-            let errors = discover::scan_into(&scan_config.scan_root, &scan_config.exclude, |p| {
-                let _ = tx.send(ScanMessage::ProjectFound);
-                projects.push(p);
-            });
-
-            for project in &projects {
-                targets.extend(discover::artifacts::for_project(
-                    project,
-                    &scan_config.scan_root,
-                    &projects,
-                ));
-            }
-            targets.extend(discover::artifacts::orphans(
-                &scan_config.scan_root,
-                &projects,
-                &scan_config.exclude,
-            ));
-
-            if global {
-                let locations = discover::global::Locations::detect();
-                targets.extend(discover::global::discover(
-                    &locations,
-                    &scan_config.usage_roots,
-                    scan_config.include_pub_cache,
-                ));
-            }
+            let locations = discover::global::Locations::detect();
+            let (targets, errors) =
+                discover::collect_streamed(&scan_config, global, &locations, |_project| {
+                    let _ = tx.send(ScanMessage::ProjectFound);
+                });
 
             let _ = tx.send(ScanMessage::Done { targets, errors });
         });

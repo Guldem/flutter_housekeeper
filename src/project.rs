@@ -6,8 +6,6 @@ pub struct Project {
     /// Directory name, used as the display label.
     pub name: String,
     pub path: PathBuf,
-    /// True when build artifacts are present and there is something to reclaim.
-    pub dirty: bool,
     /// True when the project pins its SDK with fvm.
     pub uses_fvm: bool,
 }
@@ -20,16 +18,11 @@ impl Project {
             .unwrap_or_else(|| path.display().to_string());
 
         Self {
-            dirty: has_artifacts(&path),
             uses_fvm: uses_fvm(&path),
             name,
             path,
         }
     }
-}
-
-fn has_artifacts(dir: &Path) -> bool {
-    dir.join("build").is_dir() || dir.join(".dart_tool").is_dir()
 }
 
 fn uses_fvm(dir: &Path) -> bool {
