@@ -87,7 +87,7 @@ where
 pub fn scan(root: &Path, excludes: &[String]) -> (Vec<Project>, Vec<ScanError>) {
     let mut projects = Vec::new();
     let errors = scan_into(root, excludes, |p| projects.push(p));
-    projects.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    projects.sort_by_key(|a| a.name.to_lowercase());
     (projects, errors)
 }
 
