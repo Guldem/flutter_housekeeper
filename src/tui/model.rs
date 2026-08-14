@@ -41,7 +41,10 @@ impl Model {
     pub fn new(targets: Vec<Target>) -> Self {
         let mut by_group: BTreeMap<String, Vec<usize>> = BTreeMap::new();
         for (index, target) in targets.iter().enumerate() {
-            by_group.entry(target.group.clone()).or_default().push(index);
+            by_group
+                .entry(target.group.clone())
+                .or_default()
+                .push(index);
         }
 
         let groups = by_group
@@ -101,8 +104,7 @@ impl Model {
             return true;
         }
         let target = &self.targets[index];
-        target.label.to_lowercase().contains(needle)
-            || target.group.to_lowercase().contains(needle)
+        target.label.to_lowercase().contains(needle) || target.group.to_lowercase().contains(needle)
     }
 
     pub fn toggle(&mut self, row: Row) {
@@ -171,7 +173,9 @@ impl Model {
     }
 
     pub fn selected_indices(&self) -> Vec<usize> {
-        (0..self.targets.len()).filter(|&i| self.selected[i]).collect()
+        (0..self.targets.len())
+            .filter(|&i| self.selected[i])
+            .collect()
     }
 
     pub fn selected_bytes(&self) -> u64 {
@@ -277,7 +281,10 @@ mod tests {
         let mut model = model();
         model.toggle_collapse(Row::Header(0), true);
 
-        assert_eq!(model.rows(), [Row::Header(0), Row::Header(1), Row::Target(2)]);
+        assert_eq!(
+            model.rows(),
+            [Row::Header(0), Row::Header(1), Row::Target(2)]
+        );
     }
 
     #[test]
@@ -323,7 +330,10 @@ mod tests {
 
     #[test]
     fn preselects_targets_that_asked_for_it() {
-        let model = Model::new(vec![target("dd", "orphan").preselected(), target("dd", "live")]);
+        let model = Model::new(vec![
+            target("dd", "orphan").preselected(),
+            target("dd", "live"),
+        ]);
 
         assert_eq!(model.selected, [true, false]);
     }
@@ -331,7 +341,9 @@ mod tests {
     #[test]
     fn never_preselects_a_protected_target() {
         let model = Model::new(vec![
-            target("x", "y").preselected().with_safety(Safety::OptIn("--flag")),
+            target("x", "y")
+                .preselected()
+                .with_safety(Safety::OptIn("--flag")),
         ]);
 
         assert_eq!(model.selected, [false]);

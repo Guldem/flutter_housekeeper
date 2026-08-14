@@ -72,10 +72,7 @@ impl Executor {
     pub fn reclaim(&self, target: &Target) -> Result<(), String> {
         match &target.action {
             Action::FlutterClean { uses_fvm } => self.flutter_clean(&target.path, *uses_fvm),
-            Action::FvmRemove { version } => {
-                self.runner
-                    .run("fvm", &["remove", version], &home())
-            }
+            Action::FvmRemove { version } => self.runner.run("fvm", &["remove", version], &home()),
             Action::Command { program, args, cwd } => {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
                 self.runner.run(program, &args, cwd)
@@ -99,7 +96,10 @@ impl Executor {
                         .runner
                         .run(&self.flutter_bin, &["clean"], dir)
                         .map_err(|e| {
-                            format!("fvm failed ({fvm_error}); {} failed ({e})", self.flutter_bin)
+                            format!(
+                                "fvm failed ({fvm_error}); {} failed ({e})",
+                                self.flutter_bin
+                            )
                         });
                 }
             }
@@ -168,7 +168,10 @@ mod tests {
     impl MockRunner {
         fn new(outcomes: &[(&str, bool)]) -> Self {
             Self {
-                outcomes: outcomes.iter().map(|(k, v)| ((*k).to_string(), *v)).collect(),
+                outcomes: outcomes
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), *v))
+                    .collect(),
                 ..Default::default()
             }
         }
@@ -272,7 +275,10 @@ mod tests {
             ))
             .unwrap_err();
 
-        assert!(error.contains("fvm boom") && error.contains("flutter boom"), "{error}");
+        assert!(
+            error.contains("fvm boom") && error.contains("flutter boom"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -289,7 +295,10 @@ mod tests {
             .unwrap();
 
         assert_eq!(*h.runner.calls.lock().unwrap(), ["fvm remove 3.0.0"]);
-        assert!(h.deleter.deleted.lock().unwrap().is_empty(), "never delete an SDK directly");
+        assert!(
+            h.deleter.deleted.lock().unwrap().is_empty(),
+            "never delete an SDK directly"
+        );
     }
 
     #[test]
@@ -311,18 +320,30 @@ mod tests {
         std::fs::create_dir_all(&src).unwrap();
         let h = harness(&[], Guard::default().with_scan_root(tmp.path()));
 
-        let error = h.executor.reclaim(&target(Action::Delete, src)).unwrap_err();
+        let error = h
+            .executor
+            .reclaim(&target(Action::Delete, src))
+            .unwrap_err();
 
         assert!(error.starts_with("refused:"), "{error}");
-        assert!(h.deleter.deleted.lock().unwrap().is_empty(), "nothing may be deleted");
+        assert!(
+            h.deleter.deleted.lock().unwrap().is_empty(),
+            "nothing may be deleted"
+        );
     }
 
     #[test]
     fn one_failure_does_not_stop_the_others() {
         let h = harness(&[("flutter", false)], Guard::default());
         let jobs = vec![
-            (0, target(Action::FlutterClean { uses_fvm: false }, "/a".into())),
-            (1, target(Action::FlutterClean { uses_fvm: false }, "/b".into())),
+            (
+                0,
+                target(Action::FlutterClean { uses_fvm: false }, "/a".into()),
+            ),
+            (
+                1,
+                target(Action::FlutterClean { uses_fvm: false }, "/b".into()),
+            ),
         ];
 
         let (tx, rx) = mpsc::channel();
@@ -339,7 +360,10 @@ mod tests {
             .map(|i| {
                 (
                     i,
-                    target(Action::FlutterClean { uses_fvm: false }, format!("/p{i}").into()),
+                    target(
+                        Action::FlutterClean { uses_fvm: false },
+                        format!("/p{i}").into(),
+                    ),
                 )
             })
             .collect();

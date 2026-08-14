@@ -77,7 +77,11 @@ impl App {
             });
 
             for project in &projects {
-                targets.extend(discover::artifacts::for_project(project));
+                targets.extend(discover::artifacts::for_project(
+                    project,
+                    &scan_config.scan_root,
+                    &projects,
+                ));
             }
             targets.extend(discover::artifacts::orphans(
                 &scan_config.scan_root,
@@ -94,10 +98,7 @@ impl App {
                 ));
             }
 
-            let _ = tx.send(ScanMessage::Done {
-                targets,
-                errors,
-            });
+            let _ = tx.send(ScanMessage::Done { targets, errors });
         });
 
         Self {
@@ -367,7 +368,10 @@ impl App {
         if let Some(Row::Target(i)) = self.current_row()
             && let Status::Failed(message) = &self.model.status[i]
         {
-            self.popup = Some(format!("{}\n\n{message}", self.model.targets[i].path.display()));
+            self.popup = Some(format!(
+                "{}\n\n{message}",
+                self.model.targets[i].path.display()
+            ));
         }
     }
 

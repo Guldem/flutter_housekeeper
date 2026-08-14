@@ -63,9 +63,7 @@ fn run() -> Result<usize> {
     };
 
     let locations = Locations::detect();
-    let guard = locations
-        .guard()
-        .with_scan_root(&config.scan_root);
+    let guard = locations.guard().with_scan_root(&config.scan_root);
 
     if cli.dry_run {
         return dry_run(&config, cli.global, &locations, cli.verbose);
@@ -112,7 +110,7 @@ fn collect(config: &Config, global: bool, locations: &Locations) -> (Vec<Target>
 
     let mut targets: Vec<Target> = projects
         .iter()
-        .flat_map(discover::artifacts::for_project)
+        .flat_map(|p| discover::artifacts::for_project(p, &config.scan_root, &projects))
         .collect();
 
     targets.extend(discover::artifacts::orphans(
@@ -214,7 +212,10 @@ fn dry_run(config: &Config, global: bool, locations: &Locations, verbose: bool) 
         }
 
         if indices.len() > shown {
-            let rest: u64 = indices[shown..].iter().map(|&i| targets[i].size.bytes()).sum();
+            let rest: u64 = indices[shown..]
+                .iter()
+                .map(|&i| targets[i].size.bytes())
+                .sum();
             println!(
                 "  {:>8}  … and {} more (use -v to list)",
                 human_bytes(rest),
@@ -283,7 +284,11 @@ fn headless(
             match result {
                 Ok(()) => {
                     reclaimed += sizes[index];
-                    println!("[{done}/{total}] ✓ {}  {}", labels[index], human_bytes(sizes[index]));
+                    println!(
+                        "[{done}/{total}] ✓ {}  {}",
+                        labels[index],
+                        human_bytes(sizes[index])
+                    );
                 }
                 Err(message) => {
                     failures += 1;

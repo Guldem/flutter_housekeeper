@@ -151,7 +151,9 @@ fn describe_workspace(workspace: &Path) -> String {
         }
     }
 
-    parts.pop().unwrap_or_else(|| workspace.display().to_string())
+    parts
+        .pop()
+        .unwrap_or_else(|| workspace.display().to_string())
 }
 
 // -- fvm ------------------------------------------------------------------
@@ -247,7 +249,13 @@ fn gradle(caches: &Path) -> Vec<Target> {
                 }
                 _ => name.clone(),
             };
-            Target::new(GRADLE_GROUP, label, entry.path(), Action::Delete, Scope::Global)
+            Target::new(
+                GRADLE_GROUP,
+                label,
+                entry.path(),
+                Action::Delete,
+                Scope::Global,
+            )
         })
         .collect();
 
@@ -297,7 +305,12 @@ fn misc(locations: &Locations, include_pub_cache: bool) -> Vec<Target> {
                 locations.pub_cache.clone(),
                 Action::Command {
                     program: "dart".into(),
-                    args: vec!["pub".into(), "cache".into(), "clean".into(), "--force".into()],
+                    args: vec![
+                        "pub".into(),
+                        "cache".into(),
+                        "clean".into(),
+                        "--force".into(),
+                    ],
                     cwd: dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")),
                 },
                 Scope::Global,
@@ -332,7 +345,10 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         if let Some(workspace) = workspace {
             let mut dict = plist::Dictionary::new();
-            dict.insert("WorkspacePath".into(), plist::Value::String(workspace.into()));
+            dict.insert(
+                "WorkspacePath".into(),
+                plist::Value::String(workspace.into()),
+            );
             plist::to_file_xml(dir.join("info.plist"), &plist::Value::Dictionary(dict)).unwrap();
         }
     }
@@ -356,7 +372,11 @@ mod tests {
     fn preselects_derived_data_whose_project_is_gone() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().join("DerivedData");
-        derived_entry(&root, "Runner-abc", Some("/gone/myapp/ios/Runner.xcworkspace"));
+        derived_entry(
+            &root,
+            "Runner-abc",
+            Some("/gone/myapp/ios/Runner.xcworkspace"),
+        );
 
         let targets = derived_data(&root);
 
@@ -373,7 +393,10 @@ mod tests {
         let targets = derived_data(&root);
 
         assert!(targets[0].label.contains("unknown project"));
-        assert!(!targets[0].default_selected, "never guess when we cannot tell");
+        assert!(
+            !targets[0].default_selected,
+            "never guess when we cannot tell"
+        );
     }
 
     #[test]
@@ -400,8 +423,18 @@ mod tests {
 
         let targets = fvm(&locations, &[tmp.path().join("code")]);
 
-        let by_label = |l: &str| targets.iter().find(|t| t.label == l).unwrap().safety.clone();
-        assert_eq!(by_label("3.29.2"), Safety::InUse("pinned by a project".into()));
+        let by_label = |l: &str| {
+            targets
+                .iter()
+                .find(|t| t.label == l)
+                .unwrap()
+                .safety
+                .clone()
+        };
+        assert_eq!(
+            by_label("3.29.2"),
+            Safety::InUse("pinned by a project".into())
+        );
         assert_eq!(by_label("3.10.6"), Safety::Safe);
     }
 
@@ -418,7 +451,10 @@ mod tests {
 
         let targets = fvm(&locations, &[]);
 
-        assert!(!targets[0].safety.selectable(), "fvm default must be protected");
+        assert!(
+            !targets[0].safety.selectable(),
+            "fvm default must be protected"
+        );
     }
 
     #[test]
@@ -457,7 +493,13 @@ mod tests {
 
         let labels: Vec<String> = gradle(&caches).into_iter().map(|t| t.label).collect();
 
-        assert_eq!(labels, ["8.12  (Gradle 8.12 cache)", "modules-2  (downloaded dependencies)"]);
+        assert_eq!(
+            labels,
+            [
+                "8.12  (Gradle 8.12 cache)",
+                "modules-2  (downloaded dependencies)"
+            ]
+        );
     }
 
     #[test]

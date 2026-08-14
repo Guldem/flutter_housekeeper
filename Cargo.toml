@@ -2,6 +2,13 @@
 name = "flutter_housekeeper"
 version = "0.1.0"
 edition = "2024"
+description = "Find and reclaim the disk space Flutter projects and mobile tooling caches leave behind"
+license = "MIT"
+repository = "https://github.com/Guldem/flutter_housekeeper"
+homepage = "https://github.com/Guldem/flutter_housekeeper"
+readme = "README.md"
+keywords = ["flutter", "cleanup", "tui", "disk-space", "developer-tools"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 anyhow = "1.0.104"

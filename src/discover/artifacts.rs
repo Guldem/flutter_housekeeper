@@ -22,11 +22,128 @@ const SKIP: &[&str] = &[
     "site-packages",
 ];
 
+/// Determines the top-level group name (repository or top project folder relative
+/// to `scan_root`) and the relative subproject path within that group.
+pub fn group_for(path: &Path, scan_root: &Path, known_projects: &[Project]) -> (String, String) {
+    let scan_root = scan_root
+        .canonicalize()
+        .unwrap_or_else(|_| scan_root.to_path_buf());
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+
+    let scan_root_is_git = scan_root.join(".git").exists();
+    let scan_root_is_project = scan_root_is_git
+        || scan_root.join("pubspec.yaml").is_file()
+        || known_projects
+            .iter()
+            .any(|p| p.path.canonicalize().unwrap_or_else(|_| p.path.clone()) == scan_root);
+
+    if path == scan_root {
+        let name = scan_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| scan_root.display().to_string());
+        return (name, String::new());
+    }
+
+    if scan_root_is_project {
+        let name = scan_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| scan_root.display().to_string());
+        let sub = path
+            .strip_prefix(&scan_root)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        return (name, sub);
+    }
+
+    // Collect all ancestors between scan_root and path (exclusive of scan_root, inclusive of path)
+    let mut ancestors: Vec<PathBuf> = Vec::new();
+    let mut curr = path.as_path();
+    while curr != scan_root {
+        ancestors.push(curr.to_path_buf());
+        if let Some(parent) = curr.parent() {
+            curr = parent;
+        } else {
+            break;
+        }
+    }
+    ancestors.reverse();
+
+    // 1. Look for highest ancestor with .git
+    for anc in &ancestors {
+        if anc.join(".git").exists() {
+            let group_name = anc
+                .strip_prefix(&scan_root)
+                .unwrap_or(anc)
+                .display()
+                .to_string();
+            let sub = path
+                .strip_prefix(anc)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            return (group_name, sub);
+        }
+    }
+
+    // 2. Look for highest ancestor that is a known Flutter project
+    for anc in &ancestors {
+        if known_projects
+            .iter()
+            .any(|p| p.path.canonicalize().unwrap_or_else(|_| p.path.clone()) == *anc)
+        {
+            let group_name = anc
+                .strip_prefix(&scan_root)
+                .unwrap_or(anc)
+                .display()
+                .to_string();
+            let sub = path
+                .strip_prefix(anc)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            return (group_name, sub);
+        }
+    }
+
+    // 3. Fallback: use first directory under scan_root as group
+    if let Some(top) = ancestors.first() {
+        let group_name = top
+            .strip_prefix(&scan_root)
+            .unwrap_or(top)
+            .display()
+            .to_string();
+        let sub = path
+            .strip_prefix(top)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        return (group_name, sub);
+    }
+
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    (name, String::new())
+}
+
 /// Every artifact a single project leaves behind, including the ones
 /// `flutter clean` does not remove.
-pub fn for_project(project: &Project) -> Vec<Target> {
+pub fn for_project(project: &Project, scan_root: &Path, known_projects: &[Project]) -> Vec<Target> {
     let root = &project.path;
+    let (group, sub_path) = group_for(root, scan_root, known_projects);
     let mut targets = Vec::new();
+
+    let make_label = |artifact: &str| {
+        if sub_path.is_empty() {
+            artifact.to_string()
+        } else {
+            format!("{sub_path} › {artifact}")
+        }
+    };
 
     // `flutter clean` handles these two together, so they are one row.
     let flutter_managed: Vec<PathBuf> = ["build", ".dart_tool"]
@@ -38,8 +155,8 @@ pub fn for_project(project: &Project) -> Vec<Target> {
     if !flutter_managed.is_empty() {
         targets.push(
             Target::new(
-                &project.name,
-                "build/ + .dart_tool/",
+                &group,
+                make_label("build/ + .dart_tool/"),
                 root.clone(),
                 Action::FlutterClean {
                     uses_fvm: project.uses_fvm,
@@ -69,8 +186,8 @@ pub fn for_project(project: &Project) -> Vec<Target> {
         let path = root.join(rel);
         if path.is_dir() {
             targets.push(Target::new(
-                &project.name,
-                rel,
+                &group,
+                make_label(rel),
                 path,
                 Action::Delete,
                 Scope::Project,
@@ -79,14 +196,14 @@ pub fn for_project(project: &Project) -> Vec<Target> {
     }
 
     for path in find_cxx_dirs(root) {
-        let label = path
+        let rel = path
             .strip_prefix(root)
             .unwrap_or(&path)
             .display()
             .to_string();
         targets.push(Target::new(
-            &project.name,
-            label,
+            &group,
+            make_label(&rel),
             path,
             Action::Delete,
             Scope::Project,
@@ -111,6 +228,29 @@ fn find_cxx_dirs(root: &Path) -> Vec<PathBuf> {
         .filter(|e| e.file_type().is_dir() && e.file_name() == ".cxx")
         .map(|e| e.into_path())
         .collect()
+}
+
+fn is_project_artifact(path: &Path, projects: &[Project]) -> bool {
+    let path_canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    for project in projects {
+        let p_canon = project
+            .path
+            .canonicalize()
+            .unwrap_or_else(|_| project.path.clone());
+        if path_canon == p_canon.join("build")
+            || path_canon == p_canon.join(".dart_tool")
+            || path_canon == p_canon.join(".gradle")
+            || path_canon == p_canon.join("android/.gradle")
+        {
+            return true;
+        }
+        if path_canon.starts_with(p_canon.join("android"))
+            && path_canon.file_name().is_some_and(|n| n == ".cxx")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Build output belonging to no Flutter package: Gradle modules, Kotlin
@@ -145,8 +285,8 @@ pub fn orphans(root: &Path, projects: &[Project], excludes: &[String]) -> Vec<Ta
 
         let path = entry.path().to_path_buf();
 
-        // Anything inside a known project is already covered by `for_project`.
-        if projects.iter().any(|p| path.starts_with(&p.path)) {
+        // Anything inside a known project that is already covered by `for_project` is skipped.
+        if is_project_artifact(&path, projects) {
             walker.skip_current_dir();
             continue;
         }
@@ -158,12 +298,15 @@ pub fn orphans(root: &Path, projects: &[Project], excludes: &[String]) -> Vec<Ta
     found
         .into_iter()
         .map(|path| {
-            let label = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .display()
-                .to_string();
-            Target::new("Not a Flutter project", label, path, Action::Delete, Scope::Orphan)
+            let (group, sub_path) = group_for(&path, root, projects);
+            let label = if sub_path.is_empty() {
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string())
+            } else {
+                sub_path
+            };
+            Target::new(group, label, path, Action::Delete, Scope::Orphan)
         })
         .collect()
 }
@@ -200,7 +343,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let project = project_at(tmp.path(), "app");
 
-        assert!(for_project(&project).is_empty());
+        assert!(for_project(&project, tmp.path(), std::slice::from_ref(&project)).is_empty());
     }
 
     #[test]
@@ -210,9 +353,10 @@ mod tests {
         fs::create_dir(project.path.join("build")).unwrap();
         fs::create_dir(project.path.join(".dart_tool")).unwrap();
 
-        let targets = for_project(&project);
+        let targets = for_project(&project, tmp.path(), std::slice::from_ref(&project));
 
         assert_eq!(labels(&targets), ["build/ + .dart_tool/"]);
+        assert_eq!(targets[0].group, "app");
         assert_eq!(targets[0].size_paths.len(), 2);
         assert!(matches!(targets[0].action, Action::FlutterClean { .. }));
     }
@@ -225,7 +369,7 @@ mod tests {
             fs::create_dir_all(project.path.join(rel)).unwrap();
         }
 
-        let targets = for_project(&project);
+        let targets = for_project(&project, tmp.path(), std::slice::from_ref(&project));
 
         assert_eq!(
             labels(&targets),
@@ -240,9 +384,35 @@ mod tests {
         let project = project_at(tmp.path(), "app");
         fs::create_dir_all(project.path.join("android/app/.cxx")).unwrap();
 
-        let targets = for_project(&project);
+        let targets = for_project(&project, tmp.path(), std::slice::from_ref(&project));
 
         assert_eq!(labels(&targets), ["android/app/.cxx"]);
+    }
+
+    #[test]
+    fn formats_nested_subproject_labels() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("monorepo");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+
+        let main_app = project_at(&root, "apps/main");
+        fs::create_dir_all(main_app.path.join("build")).unwrap();
+
+        let sub_pkg = project_at(&root, "packages/ui");
+        fs::create_dir_all(sub_pkg.path.join("build")).unwrap();
+        fs::create_dir_all(sub_pkg.path.join("ios/Pods")).unwrap();
+
+        let projects = vec![main_app.clone(), sub_pkg.clone()];
+
+        let main_targets = for_project(&main_app, tmp.path(), &projects);
+        assert_eq!(main_targets[0].group, "monorepo");
+        assert_eq!(main_targets[0].label, "apps/main › build/ + .dart_tool/");
+
+        let sub_targets = for_project(&sub_pkg, tmp.path(), &projects);
+        assert_eq!(sub_targets[0].group, "monorepo");
+        assert_eq!(sub_targets[0].label, "packages/ui › build/ + .dart_tool/");
+        assert_eq!(sub_targets[1].label, "packages/ui › ios/Pods");
     }
 
     #[test]
@@ -252,7 +422,23 @@ mod tests {
 
         let targets = orphans(tmp.path(), &[], &[]);
 
-        assert_eq!(labels(&targets), ["kotlin_app/build"]);
+        assert_eq!(targets[0].group, "kotlin_app");
+        assert_eq!(labels(&targets), ["build"]);
+        assert_eq!(targets[0].scope, Scope::Orphan);
+    }
+
+    #[test]
+    fn assigns_orphan_build_to_parent_repo_group() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("my_repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join("backend/build")).unwrap();
+
+        let targets = orphans(tmp.path(), &[], &[]);
+
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].group, "my_repo");
+        assert_eq!(targets[0].label, "backend/build");
         assert_eq!(targets[0].scope, Scope::Orphan);
     }
 
@@ -274,7 +460,8 @@ mod tests {
 
         let targets = orphans(tmp.path(), &[], &[]);
 
-        assert_eq!(labels(&targets), ["gradle_app/build"]);
+        assert_eq!(targets[0].group, "gradle_app");
+        assert_eq!(labels(&targets), ["build"]);
     }
 
     #[test]
@@ -292,7 +479,11 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let target_dir = tmp.path().join("rust_app/target");
         fs::create_dir_all(target_dir.join("debug/build")).unwrap();
-        fs::write(target_dir.join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172").unwrap();
+        fs::write(
+            target_dir.join("CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172",
+        )
+        .unwrap();
 
         let found = orphans(tmp.path(), &[], &[]);
 
@@ -314,6 +505,7 @@ mod tests {
 
         let targets = orphans(tmp.path(), &[], &[]);
 
-        assert_eq!(labels(&targets), ["melos_root/.dart_tool"]);
+        assert_eq!(targets[0].group, "melos_root");
+        assert_eq!(labels(&targets), [".dart_tool"]);
     }
 }

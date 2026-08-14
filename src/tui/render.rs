@@ -116,10 +116,7 @@ fn render_row(app: &App, row: Row) -> ListItem<'static> {
                     group.label.clone(),
                     Style::default().add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(
-                    format!("  {size}"),
-                    Style::default().fg(Color::DarkGray),
-                ),
+                Span::styled(format!("  {size}"), Style::default().fg(Color::DarkGray)),
             ]))
         }
         Row::Target(i) => {
@@ -179,7 +176,9 @@ fn footer(app: &App) -> Paragraph<'_> {
 
     let keys = match app.phase() {
         Phase::Scanning => "scanning…  ·  q quit",
-        Phase::Select => "↑↓ move · space toggle · ←→ fold · a all · n none · / filter · enter clean · q quit",
+        Phase::Select => {
+            "↑↓ move · space toggle · ←→ fold · a all · n none · / filter · enter clean · q quit"
+        }
         Phase::Confirm => "y confirm · any other key cancel",
         Phase::Running => "working… please wait",
         Phase::Done => "enter view error · q quit",
@@ -232,7 +231,9 @@ fn draw_confirm(frame: &mut Frame, app: &App) {
     }
 
     lines.push(Line::from(""));
-    lines.push(Line::from("This cannot be undone.  [y] confirm   [any] cancel"));
+    lines.push(Line::from(
+        "This cannot be undone.  [y] confirm   [any] cancel",
+    ));
 
     let area = centered(frame.area(), 66, 55);
     frame.render_widget(Clear, area);

@@ -32,7 +32,9 @@ impl std::fmt::Display for Refusal {
             Refusal::TooShallow => write!(f, "path is dangerously shallow"),
             Refusal::HomeOrRoot => write!(f, "refusing to delete a home or volume root"),
             Refusal::OutsideRoots => write!(f, "outside every permitted root"),
-            Refusal::NameNotAllowed(name) => write!(f, "`{name}` is not a known artifact directory"),
+            Refusal::NameNotAllowed(name) => {
+                write!(f, "`{name}` is not a known artifact directory")
+            }
         }
     }
 }
@@ -98,10 +100,11 @@ impl Guard {
             return Ok(real);
         }
 
-        let inside_scan_root = self
-            .scan_roots
-            .iter()
-            .any(|r| r.canonicalize().map(|r| real.starts_with(r)).unwrap_or(false));
+        let inside_scan_root = self.scan_roots.iter().any(|r| {
+            r.canonicalize()
+                .map(|r| real.starts_with(r))
+                .unwrap_or(false)
+        });
 
         if !inside_scan_root {
             return Err(Refusal::OutsideRoots);
@@ -137,10 +140,7 @@ fn is_home_or_root(path: &Path) -> bool {
         return true;
     }
     // /Users/<name> and /Volumes/<name> are two components deep.
-    matches!(
-        path.components().count(),
-        0..=2
-    )
+    matches!(path.components().count(), 0..=2)
 }
 
 #[cfg(test)]
@@ -212,7 +212,10 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let guard = Guard::default().with_scan_root(tmp.path());
 
-        assert_eq!(guard.check(&tmp.path().join("nope")), Err(Refusal::NotFound));
+        assert_eq!(
+            guard.check(&tmp.path().join("nope")),
+            Err(Refusal::NotFound)
+        );
     }
 
     #[test]

@@ -123,7 +123,10 @@ mod tests {
     #[test]
     fn reports_nothing_for_a_missing_path() {
         let tmp = TempDir::new().unwrap();
-        assert_eq!(measure(&[tmp.path().join("gone")], &Cancel::default()), None);
+        assert_eq!(
+            measure(&[tmp.path().join("gone")], &Cancel::default()),
+            None
+        );
     }
 
     #[test]

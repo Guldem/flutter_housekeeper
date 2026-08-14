@@ -1,6 +1,4 @@
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use serde::Deserialize;
 use walkdir::{DirEntry, WalkDir};
@@ -33,8 +31,7 @@ struct Pubspec {
     dependencies: serde_yaml::Value,
 }
 
-/// Walks `root` and reports every Flutter project found, without descending
-/// into a project once it has matched.
+/// Walks `root` and reports every Flutter project found.
 ///
 /// Projects are streamed through `on_project` so a caller can render progress
 /// while the walk is still running.
@@ -43,13 +40,11 @@ where
     F: FnMut(Project),
 {
     let mut errors = Vec::new();
-    let matched: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
 
-    let filter_matched = Rc::clone(&matched);
     let walker = WalkDir::new(root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(move |e| keep(e, excludes, &filter_matched.borrow()));
+        .filter_entry(move |e| keep(e, excludes));
 
     for entry in walker {
         let entry = match entry {
@@ -75,7 +70,6 @@ where
         match is_flutter_package(&pubspec) {
             Ok(true) => {
                 let path = entry.into_path();
-                matched.borrow_mut().push(path.clone());
                 on_project(Project::new(path));
             }
             Ok(false) => {}
@@ -98,7 +92,7 @@ pub fn scan(root: &Path, excludes: &[String]) -> (Vec<Project>, Vec<ScanError>) 
 }
 
 /// Decides whether the walker should visit `entry`.
-fn keep(entry: &DirEntry, excludes: &[String], matched: &[PathBuf]) -> bool {
+fn keep(entry: &DirEntry, excludes: &[String]) -> bool {
     if entry.depth() == 0 {
         return true;
     }
@@ -115,8 +109,7 @@ fn keep(entry: &DirEntry, excludes: &[String], matched: &[PathBuf]) -> bool {
         }
     }
 
-    // Everything inside an already-matched project is out of scope.
-    !matched.iter().any(|m| entry.path().starts_with(m))
+    true
 }
 
 /// True when the pubspec declares a dependency on Flutter.
@@ -183,14 +176,14 @@ mod tests {
     }
 
     #[test]
-    fn does_not_descend_into_a_matched_project() {
+    fn finds_nested_flutter_subprojects() {
         let tmp = TempDir::new().unwrap();
         project(tmp.path(), "app", FLUTTER_PUBSPEC);
         project(tmp.path(), "app/example", FLUTTER_PUBSPEC);
 
         let (projects, _) = scan(tmp.path(), &[]);
 
-        assert_eq!(names(&projects), ["app"]);
+        assert_eq!(names(&projects), ["app", "example"]);
     }
 
     #[test]
