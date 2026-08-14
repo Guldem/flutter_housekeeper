@@ -26,15 +26,6 @@ impl Project {
             path,
         }
     }
-
-    /// Path shown in the UI, relative to the scan root when possible.
-    pub fn display_path(&self, root: &Path) -> String {
-        self.path
-            .strip_prefix(root)
-            .unwrap_or(&self.path)
-            .display()
-            .to_string()
-    }
 }
 
 fn has_artifacts(dir: &Path) -> bool {

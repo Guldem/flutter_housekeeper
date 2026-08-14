@@ -4,98 +4,120 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use anyhow::Result;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use ratatui::crossterm::event::{self, Event as TermEvent, KeyCode, KeyEventKind};
 
-use crate::clean::{self, CleanEvent, ProcessRunner};
-use crate::project::Project;
-use crate::scan::{self, ScanError};
+use crate::config::Config;
+use crate::discover::{self, ScanError};
+use crate::execute::{self, Event, Executor};
+use crate::size::{self, Cancel, SizeEvent};
+use crate::target::{SizeState, Target};
 
+mod model;
 mod render;
+
+pub use model::{Model, Row, Status};
 
 const TICK: Duration = Duration::from_millis(100);
 const SPINNER: [char; 8] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧'];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Status {
-    Idle,
-    Running,
-    Done,
-    Failed(String),
-}
-
-pub struct Row {
-    pub project: Project,
-    pub selected: bool,
-    pub status: Status,
-}
-
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Clone, Copy)]
 pub enum Phase {
     Scanning,
     Select,
+    Confirm,
     Running,
     Done,
 }
 
-/// What the caller should do once the TUI exits.
 pub struct Outcome {
     pub failures: usize,
+    pub reclaimed: u64,
+}
+
+enum ScanMessage {
+    ProjectFound,
+    Done {
+        targets: Vec<Target>,
+        errors: Vec<ScanError>,
+    },
 }
 
 pub struct App {
-    root: PathBuf,
-    rows: Vec<Row>,
-    errors: Vec<ScanError>,
+    config: Config,
+    executor: Arc<Executor>,
+    model: Model,
     phase: Phase,
     cursor: usize,
-    filter: String,
+    scanned: usize,
+    errors: Vec<ScanError>,
     editing_filter: bool,
     popup: Option<String>,
     tick: usize,
     quit: bool,
-    flutter_bin: String,
-    concurrency: usize,
-    scan_rx: Option<Receiver<ScanMessage>>,
-    clean_rx: Option<Receiver<CleanEvent>>,
-    /// Jobs handed to the cleaner, and how many are still outstanding.
-    total_jobs: usize,
     pending_jobs: usize,
-}
-
-enum ScanMessage {
-    Found(Box<Project>),
-    Done(Vec<ScanError>),
+    total_jobs: usize,
+    scan_rx: Option<Receiver<ScanMessage>>,
+    clean_rx: Option<Receiver<Event>>,
+    size_rx: Option<Receiver<SizeEvent>>,
+    cancel: Arc<Cancel>,
 }
 
 impl App {
-    pub fn new(root: PathBuf, excludes: Vec<String>, flutter_bin: String, concurrency: usize) -> Self {
+    pub fn new(config: Config, executor: Executor, global: bool) -> Self {
         let (tx, rx) = mpsc::channel();
-        let scan_root = root.clone();
+        let scan_config = config.clone();
 
         std::thread::spawn(move || {
-            let errors = scan::scan_into(&scan_root, &excludes, |p| {
-                let _ = tx.send(ScanMessage::Found(Box::new(p)));
+            let mut targets = Vec::new();
+            let mut projects = Vec::new();
+
+            let errors = discover::scan_into(&scan_config.scan_root, &scan_config.exclude, |p| {
+                let _ = tx.send(ScanMessage::ProjectFound);
+                projects.push(p);
             });
-            let _ = tx.send(ScanMessage::Done(errors));
+
+            for project in &projects {
+                targets.extend(discover::artifacts::for_project(project));
+            }
+            targets.extend(discover::artifacts::orphans(
+                &scan_config.scan_root,
+                &projects,
+                &scan_config.exclude,
+            ));
+
+            if global {
+                let locations = discover::global::Locations::detect();
+                targets.extend(discover::global::discover(
+                    &locations,
+                    &scan_config.usage_roots,
+                    scan_config.include_pub_cache,
+                ));
+            }
+
+            let _ = tx.send(ScanMessage::Done {
+                targets,
+                errors,
+            });
         });
 
         Self {
-            root,
-            rows: Vec::new(),
-            errors: Vec::new(),
+            config,
+            executor: Arc::new(executor),
+            model: Model::new(Vec::new()),
             phase: Phase::Scanning,
             cursor: 0,
-            filter: String::new(),
+            scanned: 0,
+            errors: Vec::new(),
             editing_filter: false,
             popup: None,
             tick: 0,
             quit: false,
-            flutter_bin,
-            concurrency,
+            pending_jobs: 0,
+            total_jobs: 0,
             scan_rx: Some(rx),
             clean_rx: None,
-            total_jobs: 0,
-            pending_jobs: 0,
+            size_rx: None,
+            cancel: Arc::new(Cancel::default()),
         }
     }
 
@@ -105,6 +127,7 @@ impl App {
         let result = (|| -> Result<()> {
             while !self.quit {
                 self.drain_scan();
+                self.drain_sizes();
                 self.drain_clean();
                 terminal.draw(|frame| render::draw(frame, &self))?;
                 self.handle_input()?;
@@ -113,43 +136,84 @@ impl App {
             Ok(())
         })();
 
+        self.cancel.cancel();
         ratatui::restore();
         result?;
 
         Ok(Outcome {
-            failures: self
-                .rows
-                .iter()
-                .filter(|r| matches!(r.status, Status::Failed(_)))
-                .count(),
+            failures: self.model.failed_count(),
+            reclaimed: self.model.reclaimed_bytes(),
         })
     }
 
-    // -- state updates ----------------------------------------------------
+    // -- background results -----------------------------------------------
 
     fn drain_scan(&mut self) {
         let Some(rx) = &self.scan_rx else { return };
+        let mut finished = None;
 
-        let mut finished = false;
         for message in rx.try_iter() {
             match message {
-                ScanMessage::Found(project) => self.rows.push(Row {
-                    selected: false,
-                    status: Status::Idle,
-                    project: *project,
-                }),
-                ScanMessage::Done(errors) => {
+                ScanMessage::ProjectFound => self.scanned += 1,
+                ScanMessage::Done { targets, errors } => {
                     self.errors = errors;
-                    finished = true;
+                    finished = Some(targets);
                 }
             }
         }
 
-        if finished {
-            self.rows
-                .sort_by(|a, b| a.project.name.to_lowercase().cmp(&b.project.name.to_lowercase()));
-            self.scan_rx = None;
-            self.phase = Phase::Select;
+        let Some(targets) = finished else { return };
+        self.scan_rx = None;
+        self.model = Model::new(targets);
+        self.phase = Phase::Select;
+        self.start_sizing();
+        self.clamp_cursor();
+    }
+
+    fn start_sizing(&mut self) {
+        let jobs: Vec<(usize, Vec<PathBuf>)> = self
+            .model
+            .targets
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (i, t.size_paths.clone()))
+            .collect();
+
+        if jobs.is_empty() {
+            return;
+        }
+
+        let (tx, rx) = mpsc::channel();
+        self.size_rx = Some(rx);
+        let cancel = Arc::clone(&self.cancel);
+
+        std::thread::spawn(move || {
+            size::measure_all(jobs, 6, cancel, tx);
+        });
+    }
+
+    fn drain_sizes(&mut self) {
+        let Some(rx) = &self.size_rx else { return };
+        let mut disconnected = false;
+
+        loop {
+            match rx.try_recv() {
+                Ok(event) => {
+                    self.model.targets[event.index].size = match event.bytes {
+                        Some(bytes) => SizeState::Known(bytes),
+                        None => SizeState::Failed,
+                    };
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+
+        if disconnected {
+            self.size_rx = None;
         }
     }
 
@@ -158,16 +222,13 @@ impl App {
 
         for event in rx.try_iter() {
             match event {
-                CleanEvent::Started(i) => self.rows[i].status = Status::Running,
-                CleanEvent::Finished(i, result) => {
-                    self.rows[i].status = match result {
-                        Ok(()) => {
-                            self.rows[i].project.dirty = false;
-                            Status::Done
-                        }
+                Event::Started(i) => self.model.status[i] = Status::Running,
+                Event::Finished(i, result) => {
+                    self.model.status[i] = match result {
+                        Ok(()) => Status::Done,
                         Err(message) => Status::Failed(message),
                     };
-                    self.rows[i].selected = false;
+                    self.model.selected[i] = false;
                     self.pending_jobs = self.pending_jobs.saturating_sub(1);
                 }
             }
@@ -180,15 +241,15 @@ impl App {
     }
 
     fn start_cleaning(&mut self) {
-        let jobs: Vec<(usize, Project)> = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.selected)
-            .map(|(i, r)| (i, r.project.clone()))
+        let jobs: Vec<(usize, Target)> = self
+            .model
+            .selected_indices()
+            .into_iter()
+            .map(|i| (i, self.model.targets[i].clone()))
             .collect();
 
         if jobs.is_empty() {
+            self.phase = Phase::Select;
             return;
         }
 
@@ -198,12 +259,13 @@ impl App {
         self.clean_rx = Some(rx);
         self.phase = Phase::Running;
         self.editing_filter = false;
-        self.filter.clear();
+        self.model.filter.clear();
 
-        let concurrency = self.concurrency;
-        let flutter_bin = self.flutter_bin.clone();
+        let concurrency = self.config.concurrency;
+        let executor = Arc::clone(&self.executor);
+
         std::thread::spawn(move || {
-            clean::clean_all(jobs, concurrency, &flutter_bin, Arc::new(ProcessRunner), tx);
+            execute::reclaim_all(jobs, concurrency, &executor, tx);
         });
     }
 
@@ -213,7 +275,7 @@ impl App {
         if !event::poll(TICK)? {
             return Ok(());
         }
-        let Event::Key(key) = event::read()? else {
+        let TermEvent::Key(key) = event::read()? else {
             return Ok(());
         };
         if key.kind != KeyEventKind::Press {
@@ -228,17 +290,25 @@ impl App {
         if self.editing_filter {
             match key.code {
                 KeyCode::Esc => {
-                    self.filter.clear();
+                    self.model.filter.clear();
                     self.editing_filter = false;
                 }
                 KeyCode::Enter => self.editing_filter = false,
                 KeyCode::Backspace => {
-                    self.filter.pop();
+                    self.model.filter.pop();
                 }
-                KeyCode::Char(c) => self.filter.push(c),
+                KeyCode::Char(c) => self.model.filter.push(c),
                 _ => {}
             }
             self.clamp_cursor();
+            return Ok(());
+        }
+
+        if self.phase == Phase::Confirm {
+            match key.code {
+                KeyCode::Char('y') | KeyCode::Enter => self.start_cleaning(),
+                _ => self.phase = Phase::Select,
+            }
             return Ok(());
         }
 
@@ -248,9 +318,11 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.move_cursor(-1),
             KeyCode::Char('/') if self.phase == Phase::Select => self.editing_filter = true,
             KeyCode::Char(' ') if self.phase == Phase::Select => self.toggle_current(),
-            KeyCode::Char('a') if self.phase == Phase::Select => self.select_all_dirty(true),
-            KeyCode::Char('n') if self.phase == Phase::Select => self.select_all_dirty(false),
-            KeyCode::Enter if self.phase == Phase::Select => self.start_cleaning(),
+            KeyCode::Char('a') if self.phase == Phase::Select => self.model.set_all_visible(true),
+            KeyCode::Char('n') if self.phase == Phase::Select => self.model.set_all_visible(false),
+            KeyCode::Left if self.phase == Phase::Select => self.collapse(true),
+            KeyCode::Right if self.phase == Phase::Select => self.collapse(false),
+            KeyCode::Enter if self.phase == Phase::Select => self.request_confirmation(),
             KeyCode::Enter if self.phase == Phase::Done => self.show_error(),
             _ => {}
         }
@@ -258,76 +330,67 @@ impl App {
         Ok(())
     }
 
-    fn move_cursor(&mut self, delta: isize) {
-        let visible = self.visible();
-        if visible.is_empty() {
-            return;
+    fn request_confirmation(&mut self) {
+        if !self.model.selected_indices().is_empty() {
+            self.phase = Phase::Confirm;
         }
-        let current = visible.iter().position(|&i| i == self.cursor).unwrap_or(0) as isize;
-        let next = (current + delta).clamp(0, visible.len() as isize - 1) as usize;
-        self.cursor = visible[next];
     }
 
     fn toggle_current(&mut self) {
-        if let Some(row) = self.rows.get_mut(self.cursor)
-            && row.project.dirty
-        {
-            row.selected = !row.selected;
+        if let Some(row) = self.current_row() {
+            self.model.toggle(row);
         }
     }
 
-    fn select_all_dirty(&mut self, selected: bool) {
-        for i in self.visible() {
-            if self.rows[i].project.dirty {
-                self.rows[i].selected = selected;
-            }
+    fn collapse(&mut self, collapsed: bool) {
+        if let Some(row) = self.current_row() {
+            self.model.toggle_collapse(row, collapsed);
+            self.clamp_cursor();
         }
     }
 
-    fn show_error(&mut self) {
-        if let Some(Row { status: Status::Failed(message), project, .. }) = self.rows.get(self.cursor) {
-            self.popup = Some(format!("{}\n\n{message}", project.path.display()));
+    fn move_cursor(&mut self, delta: isize) {
+        let rows = self.model.rows();
+        if rows.is_empty() {
+            return;
         }
+        let next = (self.cursor as isize + delta).clamp(0, rows.len() as isize - 1);
+        self.cursor = next as usize;
     }
 
     fn clamp_cursor(&mut self) {
-        let visible = self.visible();
-        if !visible.contains(&self.cursor) {
-            self.cursor = visible.first().copied().unwrap_or(0);
+        let len = self.model.rows().len();
+        self.cursor = self.cursor.min(len.saturating_sub(1));
+    }
+
+    fn show_error(&mut self) {
+        if let Some(Row::Target(i)) = self.current_row()
+            && let Status::Failed(message) = &self.model.status[i]
+        {
+            self.popup = Some(format!("{}\n\n{message}", self.model.targets[i].path.display()));
         }
     }
 
     // -- queries used by the renderer -------------------------------------
 
-    /// Indices of rows matching the current filter.
-    pub fn visible(&self) -> Vec<usize> {
-        let needle = self.filter.to_lowercase();
-        self.rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| needle.is_empty() || r.project.name.to_lowercase().contains(&needle))
-            .map(|(i, _)| i)
-            .collect()
+    pub fn current_row(&self) -> Option<Row> {
+        self.model.rows().get(self.cursor).copied()
     }
 
-    pub fn spinner(&self) -> char {
-        SPINNER[(self.tick / 2) % SPINNER.len()]
+    pub fn model(&self) -> &Model {
+        &self.model
     }
-
-    pub fn rows(&self) -> &[Row] {
-        &self.rows
+    pub fn config(&self) -> &Config {
+        &self.config
     }
-    pub fn root(&self) -> &PathBuf {
-        &self.root
-    }
-    pub fn phase(&self) -> &Phase {
-        &self.phase
+    pub fn phase(&self) -> Phase {
+        self.phase
     }
     pub fn cursor(&self) -> usize {
         self.cursor
     }
-    pub fn filter(&self) -> &str {
-        &self.filter
+    pub fn scanned(&self) -> usize {
+        self.scanned
     }
     pub fn editing_filter(&self) -> bool {
         self.editing_filter
@@ -338,26 +401,13 @@ impl App {
     pub fn scan_errors(&self) -> usize {
         self.errors.len()
     }
-
-    pub fn selected_count(&self) -> usize {
-        self.rows.iter().filter(|r| r.selected).count()
-    }
-    pub fn dirty_count(&self) -> usize {
-        self.rows.iter().filter(|r| r.project.dirty).count()
-    }
-    pub fn finished_count(&self) -> usize {
-        self.rows
-            .iter()
-            .filter(|r| matches!(r.status, Status::Done | Status::Failed(_)))
-            .count()
-    }
-    pub fn job_count(&self) -> usize {
+    pub fn total_jobs(&self) -> usize {
         self.total_jobs
     }
-    pub fn failed_count(&self) -> usize {
-        self.rows
-            .iter()
-            .filter(|r| matches!(r.status, Status::Failed(_)))
-            .count()
+    pub fn sizing(&self) -> bool {
+        self.size_rx.is_some()
+    }
+    pub fn spinner(&self) -> char {
+        SPINNER[(self.tick / 2) % SPINNER.len()]
     }
 }

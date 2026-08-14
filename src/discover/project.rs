@@ -5,7 +5,7 @@ use std::rc::Rc;
 use serde::Deserialize;
 use walkdir::{DirEntry, WalkDir};
 
-use crate::project::Project;
+use super::Project;
 
 /// Directories that never contain a project we care about.
 const ALWAYS_SKIP: &[&str] = &[
