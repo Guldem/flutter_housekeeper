@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
 use walkdir::{DirEntry, WalkDir};
+use yaml_rust2::YamlLoader;
 
 use super::Project;
 
@@ -23,12 +23,6 @@ const ALWAYS_SKIP: &[&str] = &[
 pub struct ScanError {
     pub path: PathBuf,
     pub message: String,
-}
-
-#[derive(Deserialize)]
-struct Pubspec {
-    #[serde(default)]
-    dependencies: serde_yml::Value,
 }
 
 /// Walks `root` and reports every Flutter project found.
@@ -113,15 +107,18 @@ fn keep(entry: &DirEntry, excludes: &[String]) -> bool {
 }
 
 /// True when the pubspec declares a dependency on Flutter.
-fn is_flutter_package(pubspec: &Path) -> Result<bool, String> {
+pub(crate) fn is_flutter_package(pubspec: &Path) -> Result<bool, String> {
     let text = std::fs::read_to_string(pubspec).map_err(|e| e.to_string())?;
-    let parsed: Pubspec = serde_yml::from_str(&text).map_err(|e| e.to_string())?;
-
-    let Some(deps) = parsed.dependencies.as_mapping() else {
+    let docs = YamlLoader::load_from_str(&text).map_err(|e| e.to_string())?;
+    let Some(doc) = docs.first() else {
         return Ok(false);
     };
 
-    Ok(deps.contains_key(serde_yml::Value::String("flutter".into())))
+    let Some(deps) = doc["dependencies"].as_hash() else {
+        return Ok(false);
+    };
+
+    Ok(deps.keys().any(|k| k.as_str() == Some("flutter")))
 }
 
 #[cfg(test)]
@@ -227,5 +224,48 @@ mod tests {
 
         assert!(projects.is_empty());
         assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn parses_flow_style_pubspec() {
+        let tmp = TempDir::new().unwrap();
+        project(
+            tmp.path(),
+            "flow_app",
+            "name: flow_app\ndependencies: {flutter: {sdk: flutter}}\n",
+        );
+
+        let (projects, errors) = scan(tmp.path(), &[]);
+
+        assert_eq!(names(&projects), ["flow_app"]);
+        assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn ignores_commented_flutter_dependency() {
+        let tmp = TempDir::new().unwrap();
+        project(
+            tmp.path(),
+            "commented_app",
+            "name: commented_app\ndependencies:\n  # flutter:\n  meta: ^1.0.0\n",
+        );
+
+        let (projects, _) = scan(tmp.path(), &[]);
+
+        assert!(projects.is_empty());
+    }
+
+    #[test]
+    fn ignores_dev_dependencies_only() {
+        let tmp = TempDir::new().unwrap();
+        project(
+            tmp.path(),
+            "test_pkg",
+            "name: test_pkg\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n",
+        );
+
+        let (projects, _) = scan(tmp.path(), &[]);
+
+        assert!(projects.is_empty());
     }
 }

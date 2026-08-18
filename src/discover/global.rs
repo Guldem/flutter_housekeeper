@@ -7,6 +7,9 @@ use crate::safety::Guard;
 use crate::target::{Action, Safety, Scope, Target};
 
 pub const DERIVED_DATA_GROUP: &str = "Xcode DerivedData";
+pub const DEVICE_SUPPORT_GROUP: &str = "Xcode iOS DeviceSupport";
+pub const ARCHIVES_GROUP: &str = "Xcode Archives";
+pub const COCOAPODS_REPOS_GROUP: &str = "CocoaPods Spec Repos";
 pub const FVM_GROUP: &str = "Flutter SDKs (fvm)";
 pub const GRADLE_GROUP: &str = "Gradle caches";
 pub const MISC_GROUP: &str = "Other caches";
@@ -15,11 +18,16 @@ pub const MISC_GROUP: &str = "Other caches";
 #[derive(Debug, Clone)]
 pub struct Locations {
     pub derived_data: PathBuf,
+    pub ios_device_support: PathBuf,
+    pub xcode_archives: PathBuf,
+    pub simulator_caches: PathBuf,
     pub fvm_versions: PathBuf,
     pub fvm_default: PathBuf,
     pub gradle_caches: PathBuf,
     pub swiftpm_cache: PathBuf,
     pub cocoapods_cache: PathBuf,
+    pub cocoapods_repos: PathBuf,
+    pub android_build_cache: PathBuf,
     pub pub_cache: PathBuf,
 }
 
@@ -28,25 +36,72 @@ pub fn home_dir() -> PathBuf {
 }
 
 impl Locations {
+    #[cfg(target_os = "macos")]
     pub fn detect() -> Self {
         let home = home_dir();
         Self {
             derived_data: home.join("Library/Developer/Xcode/DerivedData"),
+            ios_device_support: home.join("Library/Developer/Xcode/iOS DeviceSupport"),
+            xcode_archives: home.join("Library/Developer/Xcode/Archives"),
+            simulator_caches: home.join("Library/Developer/CoreSimulator/Caches"),
             fvm_versions: home.join("fvm/versions"),
             fvm_default: home.join("fvm/default"),
             gradle_caches: home.join(".gradle/caches"),
             swiftpm_cache: home.join("Library/Caches/org.swift.swiftpm"),
             cocoapods_cache: home.join("Library/Caches/CocoaPods"),
+            cocoapods_repos: home.join(".cocoapods/repos"),
+            android_build_cache: home.join(".android/build-cache"),
+            pub_cache: home.join(".pub-cache"),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn detect() -> Self {
+        let home = home_dir();
+        Self {
+            derived_data: PathBuf::new(),
+            ios_device_support: PathBuf::new(),
+            xcode_archives: PathBuf::new(),
+            simulator_caches: PathBuf::new(),
+            fvm_versions: home.join("fvm/versions"),
+            fvm_default: home.join("fvm/default"),
+            gradle_caches: home.join(".gradle/caches"),
+            swiftpm_cache: PathBuf::new(),
+            cocoapods_cache: PathBuf::new(),
+            cocoapods_repos: PathBuf::new(),
+            android_build_cache: home.join(".android/build-cache"),
             pub_cache: home.join(".pub-cache"),
         }
     }
 
     /// Roots the safety gate must permit for these targets to be removable.
     pub fn guard(&self) -> Guard {
-        Guard::default()
-            .with_container(&self.derived_data)
-            .with_container(&self.gradle_caches)
-            .with_exact(&self.swiftpm_cache)
+        let mut g = Guard::default();
+        if !self.derived_data.as_os_str().is_empty() {
+            g = g.with_container(&self.derived_data);
+        }
+        if !self.ios_device_support.as_os_str().is_empty() {
+            g = g.with_container(&self.ios_device_support);
+        }
+        if !self.xcode_archives.as_os_str().is_empty() {
+            g = g.with_container(&self.xcode_archives);
+        }
+        if !self.simulator_caches.as_os_str().is_empty() {
+            g = g.with_exact(&self.simulator_caches);
+        }
+        if !self.gradle_caches.as_os_str().is_empty() {
+            g = g.with_container(&self.gradle_caches);
+        }
+        if !self.swiftpm_cache.as_os_str().is_empty() {
+            g = g.with_exact(&self.swiftpm_cache);
+        }
+        if !self.cocoapods_repos.as_os_str().is_empty() {
+            g = g.with_container(&self.cocoapods_repos);
+        }
+        if !self.android_build_cache.as_os_str().is_empty() {
+            g = g.with_exact(&self.android_build_cache);
+        }
+        g
     }
 }
 
@@ -55,11 +110,18 @@ pub fn discover(
     locations: &Locations,
     usage_roots: &[PathBuf],
     include_pub_cache: bool,
+    include_xcode_archives: bool,
 ) -> Vec<Target> {
     let mut targets = Vec::new();
     targets.extend(derived_data(&locations.derived_data));
+    targets.extend(ios_device_support(&locations.ios_device_support));
+    targets.extend(xcode_archives(
+        &locations.xcode_archives,
+        include_xcode_archives,
+    ));
     targets.extend(fvm(locations, usage_roots));
     targets.extend(gradle(&locations.gradle_caches));
+    targets.extend(cocoapods_repos(&locations.cocoapods_repos));
     targets.extend(misc(locations, include_pub_cache));
     targets
 }
@@ -118,6 +180,85 @@ fn derived_data(root: &Path) -> Vec<Target> {
         };
         targets.push(target);
     }
+
+    targets.sort_by(|a, b| a.label.cmp(&b.label));
+    targets
+}
+
+fn ios_device_support(root: &Path) -> Vec<Target> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+
+    let mut targets: Vec<Target> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            Target::new(
+                DEVICE_SUPPORT_GROUP,
+                name,
+                entry.path(),
+                Action::Delete,
+                Scope::Global,
+            )
+        })
+        .collect();
+
+    targets.sort_by(|a, b| a.label.cmp(&b.label));
+    targets
+}
+
+fn xcode_archives(root: &Path, include_archives: bool) -> Vec<Target> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+
+    let safety = if include_archives {
+        Safety::Safe
+    } else {
+        Safety::OptIn("--include-xcode-archives")
+    };
+
+    let mut targets: Vec<Target> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            Target::new(
+                ARCHIVES_GROUP,
+                name,
+                entry.path(),
+                Action::Delete,
+                Scope::Global,
+            )
+            .with_safety(safety.clone())
+        })
+        .collect();
+
+    targets.sort_by(|a, b| a.label.cmp(&b.label));
+    targets
+}
+
+fn cocoapods_repos(root: &Path) -> Vec<Target> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+
+    let mut targets: Vec<Target> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            Target::new(
+                COCOAPODS_REPOS_GROUP,
+                name,
+                entry.path(),
+                Action::Delete,
+                Scope::Global,
+            )
+        })
+        .collect();
 
     targets.sort_by(|a, b| a.label.cmp(&b.label));
     targets
@@ -272,6 +413,16 @@ fn gradle(caches: &Path) -> Vec<Target> {
 fn misc(locations: &Locations, include_pub_cache: bool) -> Vec<Target> {
     let mut targets = Vec::new();
 
+    if locations.simulator_caches.is_dir() {
+        targets.push(Target::new(
+            MISC_GROUP,
+            "CoreSimulator cache",
+            locations.simulator_caches.clone(),
+            Action::Delete,
+            Scope::Global,
+        ));
+    }
+
     if locations.swiftpm_cache.is_dir() {
         targets.push(Target::new(
             MISC_GROUP,
@@ -292,6 +443,16 @@ fn misc(locations: &Locations, include_pub_cache: bool) -> Vec<Target> {
                 args: vec!["cache".into(), "clean".into(), "--all".into()],
                 cwd: home_dir(),
             },
+            Scope::Global,
+        ));
+    }
+
+    if locations.android_build_cache.is_dir() {
+        targets.push(Target::new(
+            MISC_GROUP,
+            "Android build-cache",
+            locations.android_build_cache.clone(),
+            Action::Delete,
             Scope::Global,
         ));
     }
@@ -323,6 +484,21 @@ fn misc(locations: &Locations, include_pub_cache: bool) -> Vec<Target> {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    if locations.simulator_caches.is_dir() || locations.derived_data.is_dir() {
+        targets.push(Target::new(
+            MISC_GROUP,
+            "Unavailable iOS Simulators (xcrun simctl)",
+            home_dir(),
+            Action::Command {
+                program: "xcrun".into(),
+                args: vec!["simctl".into(), "delete".into(), "unavailable".into()],
+                cwd: home_dir(),
+            },
+            Scope::Global,
+        ));
+    }
+
     targets
 }
 
@@ -335,11 +511,16 @@ mod tests {
     fn locations_in(tmp: &Path) -> Locations {
         Locations {
             derived_data: tmp.join("DerivedData"),
+            ios_device_support: tmp.join("iOS DeviceSupport"),
+            xcode_archives: tmp.join("Archives"),
+            simulator_caches: tmp.join("SimulatorCaches"),
             fvm_versions: tmp.join("fvm/versions"),
             fvm_default: tmp.join("fvm/default"),
             gradle_caches: tmp.join("gradle/caches"),
             swiftpm_cache: tmp.join("Caches/org.swift.swiftpm"),
             cocoapods_cache: tmp.join("Caches/CocoaPods"),
+            cocoapods_repos: tmp.join("CocoaPods/repos"),
+            android_build_cache: tmp.join("android/build-cache"),
             pub_cache: tmp.join(".pub-cache"),
         }
     }
@@ -412,6 +593,44 @@ mod tests {
         let targets = derived_data(&root);
 
         assert!(targets[0].label.contains("shared cache"));
+    }
+
+    #[test]
+    fn finds_ios_device_support_versions() {
+        let tmp = TempDir::new().unwrap();
+        let locations = locations_in(tmp.path());
+        fs::create_dir_all(locations.ios_device_support.join("17.4 (21E219)")).unwrap();
+
+        let targets = ios_device_support(&locations.ios_device_support);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].group, DEVICE_SUPPORT_GROUP);
+        assert_eq!(targets[0].label, "17.4 (21E219)");
+        assert_eq!(targets[0].safety, Safety::Safe);
+    }
+
+    #[test]
+    fn xcode_archives_require_opt_in_flag() {
+        let tmp = TempDir::new().unwrap();
+        let locations = locations_in(tmp.path());
+        fs::create_dir_all(locations.xcode_archives.join("2024-01-15")).unwrap();
+
+        let locked = xcode_archives(&locations.xcode_archives, false);
+        let unlocked = xcode_archives(&locations.xcode_archives, true);
+
+        assert_eq!(locked[0].safety, Safety::OptIn("--include-xcode-archives"));
+        assert_eq!(unlocked[0].safety, Safety::Safe);
+    }
+
+    #[test]
+    fn finds_cocoapods_spec_repos() {
+        let tmp = TempDir::new().unwrap();
+        let locations = locations_in(tmp.path());
+        fs::create_dir_all(locations.cocoapods_repos.join("trunk")).unwrap();
+
+        let targets = cocoapods_repos(&locations.cocoapods_repos);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].group, COCOAPODS_REPOS_GROUP);
+        assert_eq!(targets[0].label, "trunk");
     }
 
     #[test]
@@ -524,6 +743,45 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let locations = locations_in(tmp.path());
 
-        assert!(discover(&locations, &[], false).is_empty());
+        assert!(discover(&locations, &[], false, false).is_empty());
+    }
+
+    #[test]
+    fn all_detected_locations_are_approved_by_guard() {
+        let tmp = TempDir::new().unwrap();
+        let locations = locations_in(tmp.path());
+
+        fs::create_dir_all(&locations.derived_data).unwrap();
+        fs::create_dir_all(&locations.ios_device_support).unwrap();
+        fs::create_dir_all(&locations.xcode_archives).unwrap();
+        fs::create_dir_all(&locations.simulator_caches).unwrap();
+        fs::create_dir_all(&locations.gradle_caches).unwrap();
+        fs::create_dir_all(&locations.swiftpm_cache).unwrap();
+        fs::create_dir_all(&locations.cocoapods_repos).unwrap();
+        fs::create_dir_all(&locations.android_build_cache).unwrap();
+
+        let guard = locations.guard();
+
+        // Containers
+        let dd_child = locations.derived_data.join("App-1234");
+        fs::create_dir_all(&dd_child).unwrap();
+        assert!(guard.check(&dd_child).is_ok());
+
+        let dev_child = locations.ios_device_support.join("17.4");
+        fs::create_dir_all(&dev_child).unwrap();
+        assert!(guard.check(&dev_child).is_ok());
+
+        let arc_child = locations.xcode_archives.join("2024-01-01");
+        fs::create_dir_all(&arc_child).unwrap();
+        assert!(guard.check(&arc_child).is_ok());
+
+        let repo_child = locations.cocoapods_repos.join("trunk");
+        fs::create_dir_all(&repo_child).unwrap();
+        assert!(guard.check(&repo_child).is_ok());
+
+        // Exact paths
+        assert!(guard.check(&locations.simulator_caches).is_ok());
+        assert!(guard.check(&locations.swiftpm_cache).is_ok());
+        assert!(guard.check(&locations.android_build_cache).is_ok());
     }
 }

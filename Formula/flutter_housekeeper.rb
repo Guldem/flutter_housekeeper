@@ -1,7 +1,7 @@
 class FlutterHousekeeper < Formula
   desc "Find and reclaim disk space Flutter projects and tooling caches leave behind"
   homepage "https://github.com/Guldem/flutter_housekeeper"
-  url "https://github.com/Guldem/flutter_housekeeper/archive/refs/tags/v0.2.0.tar.gz"
+  url "https://github.com/Guldem/flutter_housekeeper/archive/refs/tags/v0.3.0.tar.gz"
   sha256 "REPLACE_WITH_SOURCE_SHA256"
   license "MIT"
   head "https://github.com/Guldem/flutter_housekeeper.git", branch: "main"

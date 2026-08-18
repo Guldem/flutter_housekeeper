@@ -1,7 +1,8 @@
 [package]
 name = "flutter_housekeeper"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
+rust-version = "1.85"
 description = "Find and reclaim the disk space Flutter projects and mobile tooling caches leave behind"
 license = "MIT"
 repository = "https://github.com/Guldem/flutter_housekeeper"
@@ -14,14 +15,21 @@ categories = ["command-line-utilities", "development-tools"]
 anyhow = "1.0.104"
 clap = { version = "4.6.6", features = ["derive"] }
 dirs = "6.0.0"
-num_cpus = "1.17.0"
 plist = "1.10.0"
 ratatui = "0.30.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-serde_yml = "0.0.12"
 toml = "1.1.4"
 walkdir = "2.5.0"
+yaml-rust2 = "0.11"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+trash = "5.2"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

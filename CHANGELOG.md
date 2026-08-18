@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2025-02-14
+
+### Added
+- Single-walk filesystem discovery (`scan_all_into`) for roughly 2x faster scanning on large project directories.
+- `ProjectIndex` for precomputed canonical path lookup and O(1) ancestor resolution.
+- New global cache targets:
+  - Xcode iOS DeviceSupport versions (`~/Library/Developer/Xcode/iOS DeviceSupport`).
+  - Xcode Archives (`~/Library/Developer/Xcode/Archives`, gated behind `--include-xcode-archives`).
+  - CoreSimulator caches (`~/Library/Developer/CoreSimulator/Caches`).
+  - Unavailable iOS Simulator runtimes cleanup (`xcrun simctl delete unavailable` on macOS).
+  - CocoaPods Spec Repositories (`~/.cocoapods/repos`).
+  - Android build-cache (`~/.android/build-cache`).
+- Opt-in `--trash` flag to move files to system trash instead of permanent deletion.
+- Machine-readable `--json` flag for scripting, tooling, and CI automation.
+- Size filter `--min-size <SIZE>` (e.g. `100M`, `1.5G`, `500K`) to filter out minor build artifacts.
+- `flutter_bin`, `include_xcode_archives`, and `min_size` options in `~/.config/flutter_housekeeper.toml`.
+- Concurrency capping for process-spawning actions (`flutter clean`, `fvm`, `pod`, `dart`) to prevent system overload on high-core machines while maintaining full delete concurrency.
+- Custom panic hook in TUI to cleanly restore terminal state in case of an unexpected panic.
+- Automated Homebrew Tap update workflow in GitHub Actions.
+- Dependabot configuration for weekly dependency and GitHub Actions updates.
+- End-to-end integration test suites (`tests/discovery.rs` and `tests/cli.rs`).
+
+### Changed
+- Replaced `num_cpus` with `std::thread::available_parallelism()` in Rust std.
+- Replaced `serde_yml` with pure-Rust `yaml-rust2`.
+- Added MSRV `rust-version = "1.85"`.
+- Enhanced release profile with binary stripping, LTO, and single codegen unit for smaller binary sizes.
+- Hardened CI workflow with `cargo build --release --locked` and `rustsec/audit-check`.
+
+---
+
 ## [0.2.0] - 2025-02-14
 
 ### Added

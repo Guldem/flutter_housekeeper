@@ -29,10 +29,18 @@ Flutter and mobile development environments generate substantial amounts of buil
   - Discovers stray `build/`, `.gradle/`, `.dart_tool/`, and `.cxx` directories sitting in non-Flutter or deleted projects while safely ignoring virtualenvs, Cargo caches, and git directories.
 - **Global Tooling Caches (`-g` / `--global`)**:
   - **Xcode DerivedData**: Inspects workspaces, maps folders back to project names, and highlights/pre-selects artifacts from projects that no longer exist on disk.
+  - **Xcode iOS DeviceSupport**: Discovers and cleans symbol files for older iOS versions (`~/Library/Developer/Xcode/iOS DeviceSupport`).
+  - **Xcode Archives**: Safely manages archived builds (`~/Library/Developer/Xcode/Archives`, opt-in via `--include-xcode-archives`).
+  - **CoreSimulator & Simulator Runtimes**: Cleans CoreSimulator caches and deletes unavailable simulator runtimes (`xcrun simctl delete unavailable`).
   - **Flutter SDKs (FVM)**: Detects installed FVM SDKs. Automatically locks in-use SDKs (pinned by `.fvmrc` or set as `fvm default`) so you don't accidentally remove active versions.
   - **Gradle Caches**: Identifies `~/.gradle/caches` modules and versioned caches.
-  - **CocoaPods & Swift Package Manager**: Cleans CocoaPods cache via `pod cache clean --all` and removes SPM cache directories.
+  - **CocoaPods & Swift Package Manager**: Cleans CocoaPods caches (`pod cache clean --all`), CocoaPods spec repos (`~/.cocoapods/repos`), and SPM cache directories.
+  - **Android Build Cache**: Cleans `~/.android/build-cache`.
   - **Dart Pub Cache**: Optional cleanup for `~/.pub-cache` with `--include-pub-cache`.
+- **Flexible Cleaning Options**:
+  - **Trash Integration (`--trash`)**: Move files to macOS/Windows system trash instead of immediate permanent deletion.
+  - **JSON Output (`--json`)**: Output structured target data in JSON format for scripting and tooling.
+  - **Min Size Threshold (`--min-size`)**: Filter targets by minimum size (e.g. `100M`, `1G`, `500K`).
 - **Interactive TUI**:
   - Real-time disk usage calculation in the background.
   - Search and filter items instantly.
@@ -124,17 +132,21 @@ Arguments:
   [PATH]  Root directory to scan for projects [default: .]
 
 Options:
-  -g, --global                Also inspect global caches: Xcode, FVM, Gradle, CocoaPods, SwiftPM
-  -y, --yes                   Reclaim everything safe without opening the TUI
-      --dry-run               List what would be reclaimed, then exit
-  -v, --verbose               List every target instead of a per-group preview in dry-run
-  -j, --concurrency <N>       Number of targets to process at once [default: number of CPU cores]
-  -e, --exclude <DIR>         Directory names to skip (can be repeated)
-      --include-pub-cache     Allow wiping ~/.pub-cache (forces a re-download for every project)
-      --root <DIR>            Extra roots searched for .fvmrc when deciding which SDKs are in use
-      --flutter-bin <PATH>    Path to the `flutter` executable [default: flutter]
-  -h, --help                  Print help
-  -V, --version               Print version
+  -g, --global                     Also inspect global caches: Xcode, FVM, Gradle, CocoaPods, SwiftPM
+  -y, --yes                        Reclaim everything safe without opening the TUI
+      --dry-run                    List what would be reclaimed, then exit
+      --json                       Output targets in JSON format
+      --trash                      Move deleted targets to system trash instead of permanent deletion
+  -v, --verbose                    List every target instead of a per-group preview in dry-run
+      --min-size <SIZE>            Minimum target size to include (e.g. 100M, 1.5G, 500K)
+  -j, --concurrency <N>            Number of targets to process at once [default: available parallelism]
+  -e, --exclude <DIR>              Directory names to skip (can be repeated)
+      --include-pub-cache          Allow wiping ~/.pub-cache (forces a re-download for every project)
+      --include-xcode-archives     Allow deleting Xcode Archives (~/Library/Developer/Xcode/Archives)
+      --root <DIR>                 Extra roots searched for .fvmrc when deciding which SDKs are in use
+      --flutter-bin <PATH>         Path to the `flutter` executable [default: flutter]
+  -h, --help                       Print help
+  -V, --version                    Print version
 ```
 
 ---
@@ -155,6 +167,15 @@ Options:
 
 ---
 
+## Supported Platforms
+
+| Platform | Project Artifacts | Global Caches | Trash Support |
+|---|---|---|---|
+| **macOS** (Apple Silicon & Intel) | Full support | Full support (Xcode, Simulator, FVM, Gradle, Pods, SPM, Android) | Yes (`--trash`) |
+| **Linux** (x86_64) | Full support | Gradle, FVM, Pub Cache, Android Build Cache | Permanent delete |
+
+---
+
 ## Configuration File
 
 You can configure persistent defaults by creating a config file at `~/.config/flutter_housekeeper.toml`:
@@ -171,6 +192,15 @@ concurrency = 8
 
 # Whether to enable pub-cache deletion
 include_pub_cache = false
+
+# Whether to enable Xcode archives deletion
+include_xcode_archives = false
+
+# Minimum size threshold for targets (e.g. "50M", "100M", "1G")
+min_size = "10M"
+
+# Path to custom flutter binary
+flutter_bin = "flutter"
 ```
 
 *Note: Command-line arguments always take precedence over configuration file settings.*

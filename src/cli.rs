@@ -22,9 +22,21 @@ pub struct Cli {
     #[arg(long)]
     pub dry_run: bool,
 
+    /// Output targets in JSON format.
+    #[arg(long)]
+    pub json: bool,
+
+    /// Move deleted targets to the system trash instead of permanent deletion.
+    #[arg(long)]
+    pub trash: bool,
+
     /// List every target instead of a per-group preview.
     #[arg(short, long)]
     pub verbose: bool,
+
+    /// Minimum target size to include (e.g. 100M, 1G, 500K).
+    #[arg(long)]
+    pub min_size: Option<String>,
 
     /// Number of targets to process at once.
     #[arg(short = 'j', long)]
@@ -38,11 +50,15 @@ pub struct Cli {
     #[arg(long)]
     pub include_pub_cache: bool,
 
+    /// Allow deleting Xcode Archives (~/Library/Developer/Xcode/Archives).
+    #[arg(long)]
+    pub include_xcode_archives: bool,
+
     /// Extra roots searched for .fvmrc when deciding which SDKs are in use.
     #[arg(long)]
     pub root: Vec<String>,
 
     /// Path to the `flutter` executable.
-    #[arg(long, default_value = "flutter")]
-    pub flutter_bin: String,
+    #[arg(long)]
+    pub flutter_bin: Option<String>,
 }

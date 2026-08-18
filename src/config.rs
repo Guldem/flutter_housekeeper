@@ -15,6 +15,12 @@ pub struct FileConfig {
     pub concurrency: Option<usize>,
     #[serde(default)]
     pub include_pub_cache: Option<bool>,
+    #[serde(default)]
+    pub include_xcode_archives: Option<bool>,
+    #[serde(default)]
+    pub flutter_bin: Option<String>,
+    #[serde(default)]
+    pub min_size: Option<String>,
 }
 
 /// Resolved settings used by the rest of the program.
@@ -29,6 +35,42 @@ pub struct Config {
     pub exclude: Vec<String>,
     pub concurrency: usize,
     pub include_pub_cache: bool,
+    pub include_xcode_archives: bool,
+    pub min_size: Option<u64>,
+}
+
+/// Parses a human-readable size string (e.g., "100M", "1.5G", "500K", "1024B", "1048576") into bytes.
+pub fn parse_size(raw: &str) -> Result<u64, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("empty size string".into());
+    }
+
+    let (num_part, unit_part) = if let Some(idx) = raw.find(|c: char| c.is_alphabetic()) {
+        (&raw[..idx], &raw[idx..])
+    } else {
+        (raw, "")
+    };
+
+    let value: f64 = num_part
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid number in size: `{raw}`"))?;
+
+    if value < 0.0 {
+        return Err(format!("size cannot be negative: `{raw}`"));
+    }
+
+    let multiplier: f64 = match unit_part.to_uppercase().as_str() {
+        "" | "B" => 1.0,
+        "K" | "KB" | "KIB" => 1024.0,
+        "M" | "MB" | "MIB" => 1024.0 * 1024.0,
+        "G" | "GB" | "GIB" => 1024.0 * 1024.0 * 1024.0,
+        "T" | "TB" | "TIB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        other => return Err(format!("unknown size unit: `{other}` in `{raw}`")),
+    };
+
+    Ok((value * multiplier) as u64)
 }
 
 pub fn config_path() -> Option<PathBuf> {
@@ -135,5 +177,39 @@ mod tests {
 
         assert_eq!(roots, [PathBuf::from("/work")]);
         assert!(!guessed);
+    }
+
+    #[test]
+    fn parses_human_sizes_correctly() {
+        assert_eq!(parse_size("1024").unwrap(), 1024);
+        assert_eq!(parse_size("1024B").unwrap(), 1024);
+        assert_eq!(parse_size("500K").unwrap(), 500 * 1024);
+        assert_eq!(parse_size("100M").unwrap(), 100 * 1024 * 1024);
+        assert_eq!(
+            parse_size("1.5G").unwrap(),
+            (1.5 * 1024.0 * 1024.0 * 1024.0) as u64
+        );
+        assert_eq!(parse_size("2T").unwrap(), 2 * 1024 * 1024 * 1024 * 1024);
+
+        assert!(parse_size("").is_err());
+        assert!(parse_size("invalid").is_err());
+        assert!(parse_size("-100M").is_err());
+        assert!(parse_size("100XYZ").is_err());
+    }
+
+    #[test]
+    fn parses_extended_config_options() {
+        let parsed: FileConfig = toml::from_str(
+            r#"
+            include_xcode_archives = true
+            flutter_bin = "/custom/bin/flutter"
+            min_size = "50M"
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(parsed.include_xcode_archives, Some(true));
+        assert_eq!(parsed.flutter_bin, Some("/custom/bin/flutter".into()));
+        assert_eq!(parsed.min_size, Some("50M".into()));
     }
 }

@@ -35,7 +35,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Build binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package archive
         shell: bash
@@ -80,3 +80,37 @@ jobs:
         with:
           files: release-artifacts/*
           generate_release_notes: true
+
+  update-tap:
+    name: Update Homebrew Tap
+    needs: publish-release
+    runs-on: ubuntu-latest
+    if: env.HOMEBREW_TAP_TOKEN != ''
+    env:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Calculate Source SHA256 & Update Formula
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          URL="https://github.com/Guldem/flutter_housekeeper/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz"
+          
+          curl -sL "$URL" -o source.tar.gz
+          SHA=$(sha256sum source.tar.gz | awk '{print $1}')
+          
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "github-actions[bot]@users.noreply.github.com"
+          
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/Guldem/homebrew-tap.git" tap_repo || exit 0
+          mkdir -p tap_repo/Formula
+          
+          sed -e "s|REPLACE_WITH_SOURCE_SHA256|${SHA}|g" \
+              -e "s|refs/tags/v[0-9.]*|refs/tags/${GITHUB_REF_NAME}|g" \
+              Formula/flutter_housekeeper.rb > tap_repo/Formula/flutter_housekeeper.rb
+          
+          cd tap_repo
+          git add Formula/flutter_housekeeper.rb
+          git commit -m "chore: bump flutter_housekeeper to ${GITHUB_REF_NAME}" || exit 0
+          git push origin main || git push origin master || true

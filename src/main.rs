@@ -1,13 +1,3 @@
-mod cli;
-mod config;
-mod discover;
-mod execute;
-mod project;
-mod safety;
-mod size;
-mod target;
-mod tui;
-
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -15,11 +5,13 @@ use std::sync::mpsc;
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 
-use cli::Cli;
-use config::Config;
-use discover::global::Locations;
-use execute::{Event, Executor, FsDeleter, ProcessRunner};
-use target::{Safety, SizeState, Target, human_bytes};
+use flutter_housekeeper::cli::Cli;
+use flutter_housekeeper::config::{self, Config};
+use flutter_housekeeper::discover::{self, Locations};
+use flutter_housekeeper::execute::{self, Event, Executor, FsDeleter, ProcessRunner};
+use flutter_housekeeper::size;
+use flutter_housekeeper::target::{Safety, SizeState, Target, human_bytes};
+use flutter_housekeeper::tui;
 
 fn main() -> ExitCode {
     match run() {
@@ -49,6 +41,17 @@ fn run() -> Result<usize> {
     let mut exclude = file.exclude.clone();
     exclude.extend(cli.exclude.clone());
 
+    let min_size_str = cli.min_size.or(file.min_size);
+    let min_size = match min_size_str {
+        Some(s) => Some(config::parse_size(&s).map_err(anyhow::Error::msg)?),
+        None => None,
+    };
+
+    let flutter_bin = cli
+        .flutter_bin
+        .or(file.flutter_bin)
+        .unwrap_or_else(|| "flutter".to_string());
+
     let config = Config {
         scan_root,
         usage_roots,
@@ -57,25 +60,38 @@ fn run() -> Result<usize> {
         concurrency: cli
             .concurrency
             .or(file.concurrency)
-            .unwrap_or_else(num_cpus::get)
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
             .max(1),
         include_pub_cache: cli.include_pub_cache || file.include_pub_cache.unwrap_or(false),
+        include_xcode_archives: cli.include_xcode_archives
+            || file.include_xcode_archives.unwrap_or(false),
+        min_size,
     };
 
     let locations = Locations::detect();
     let guard = locations.guard().with_scan_root(&config.scan_root);
 
+    if cli.json {
+        return print_json(&config, cli.global, &locations);
+    }
+
     if cli.dry_run {
         return dry_run(&config, cli.global, &locations, cli.verbose);
     }
 
-    ensure_flutter(&cli.flutter_bin)?;
+    ensure_flutter(&flutter_bin)?;
+
+    let deleter: Arc<dyn execute::Deleter> = if cli.trash {
+        Arc::new(execute::TrashDeleter)
+    } else {
+        Arc::new(FsDeleter)
+    };
 
     let executor = Executor {
         runner: Arc::new(ProcessRunner),
-        deleter: Arc::new(FsDeleter),
+        deleter,
         guard,
-        flutter_bin: cli.flutter_bin.clone(),
+        flutter_bin,
     };
 
     if cli.yes {
@@ -126,12 +142,30 @@ fn measure(targets: &mut [Target]) {
     });
 }
 
+fn print_json(config: &Config, global: bool, locations: &Locations) -> Result<usize> {
+    let (mut targets, errors) = discover::collect(config, global, locations);
+    measure(&mut targets);
+    if let Some(min) = config.min_size {
+        targets.retain(|t| t.size.bytes() >= min);
+    }
+    let json = serde_json::to_string_pretty(&serde_json::json!({
+        "targets": targets,
+        "errors": errors,
+    }))?;
+    println!("{json}");
+    Ok(0)
+}
+
 const PREVIEW_ROWS: usize = 8;
 
 fn dry_run(config: &Config, global: bool, locations: &Locations, verbose: bool) -> Result<usize> {
     let (mut targets, errors) = discover::collect(config, global, locations);
     measure(&mut targets);
     report(&errors);
+
+    if let Some(min) = config.min_size {
+        targets.retain(|t| t.size.bytes() >= min);
+    }
 
     if targets.is_empty() {
         println!("Nothing to clean. Everything is already tidy.");
@@ -227,6 +261,15 @@ fn headless(
     }
 
     measure(&mut targets);
+
+    if let Some(min) = config.min_size {
+        targets.retain(|t| t.size.bytes() >= min);
+    }
+
+    if targets.is_empty() {
+        println!("Nothing to clean. Everything is already tidy.");
+        return Ok(0);
+    }
 
     let labels: Vec<String> = targets
         .iter()

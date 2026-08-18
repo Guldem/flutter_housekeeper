@@ -8,12 +8,12 @@ use crate::target::{Action, Scope, Target};
 
 /// Artifact directories that can appear outside a Flutter package, typically in
 /// Gradle or Kotlin Multiplatform projects sitting alongside them.
-const ORPHAN_NAMES: &[&str] = &["build", ".dart_tool", ".gradle", ".cxx"];
+pub const ORPHAN_NAMES: &[&str] = &["build", ".dart_tool", ".gradle", ".cxx"];
 
 /// Directories that are never worth walking into. `.venv` and `site-packages`
 /// are here because Python packages contain their own `build` directories that
 /// have nothing to do with us.
-const SKIP: &[&str] = &[
+pub const SKIP: &[&str] = &[
     ".git",
     "node_modules",
     "Pods",
@@ -23,114 +23,135 @@ const SKIP: &[&str] = &[
     "site-packages",
 ];
 
+/// Pre-indexed project paths and scan-root metadata for fast O(1) ancestor lookups.
+#[derive(Debug, Clone)]
+pub struct ProjectIndex {
+    pub scan_root: PathBuf,
+    pub scan_root_is_git: bool,
+    pub scan_root_is_project: bool,
+    pub scan_root_name: String,
+    pub known_project_paths: Vec<PathBuf>,
+}
+
+impl ProjectIndex {
+    pub fn new(scan_root: &Path, known_projects: &[Project]) -> Self {
+        let scan_root_canon = scan_root
+            .canonicalize()
+            .unwrap_or_else(|_| scan_root.to_path_buf());
+        let scan_root_is_git = scan_root_canon.join(".git").exists();
+        let known_paths: Vec<PathBuf> = known_projects
+            .iter()
+            .map(|p| p.path.canonicalize().unwrap_or_else(|_| p.path.clone()))
+            .collect();
+        let scan_root_is_project = scan_root_is_git
+            || scan_root_canon.join("pubspec.yaml").is_file()
+            || known_paths.contains(&scan_root_canon);
+        let scan_root_name = scan_root_canon
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| scan_root_canon.display().to_string());
+
+        Self {
+            scan_root: scan_root_canon,
+            scan_root_is_git,
+            scan_root_is_project,
+            scan_root_name,
+            known_project_paths: known_paths,
+        }
+    }
+
+    pub fn group_for(&self, path: &Path) -> (String, String) {
+        let path_canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+
+        if path_canon == self.scan_root {
+            return (self.scan_root_name.clone(), String::new());
+        }
+
+        if self.scan_root_is_project {
+            let sub = path_canon
+                .strip_prefix(&self.scan_root)
+                .unwrap_or(&path_canon)
+                .display()
+                .to_string();
+            return (self.scan_root_name.clone(), sub);
+        }
+
+        let mut ancestors: Vec<PathBuf> = Vec::new();
+        let mut curr = path_canon.as_path();
+        while curr != self.scan_root {
+            ancestors.push(curr.to_path_buf());
+            if let Some(parent) = curr.parent() {
+                curr = parent;
+            } else {
+                break;
+            }
+        }
+        ancestors.reverse();
+
+        for anc in &ancestors {
+            if anc.join(".git").exists() {
+                let group_name = anc
+                    .strip_prefix(&self.scan_root)
+                    .unwrap_or(anc)
+                    .display()
+                    .to_string();
+                let sub = path_canon
+                    .strip_prefix(anc)
+                    .unwrap_or(&path_canon)
+                    .display()
+                    .to_string();
+                return (group_name, sub);
+            }
+        }
+
+        for anc in &ancestors {
+            if self.known_project_paths.contains(anc) {
+                let group_name = anc
+                    .strip_prefix(&self.scan_root)
+                    .unwrap_or(anc)
+                    .display()
+                    .to_string();
+                let sub = path_canon
+                    .strip_prefix(anc)
+                    .unwrap_or(&path_canon)
+                    .display()
+                    .to_string();
+                return (group_name, sub);
+            }
+        }
+
+        if let Some(top) = ancestors.first() {
+            let group_name = top
+                .strip_prefix(&self.scan_root)
+                .unwrap_or(top)
+                .display()
+                .to_string();
+            let sub = path_canon
+                .strip_prefix(top)
+                .unwrap_or(&path_canon)
+                .display()
+                .to_string();
+            return (group_name, sub);
+        }
+
+        let name = path_canon
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path_canon.display().to_string());
+        (name, String::new())
+    }
+}
+
 /// Determines the top-level group name (repository or top project folder relative
 /// to `scan_root`) and the relative subproject path within that group.
 pub fn group_for(path: &Path, scan_root: &Path, known_projects: &[Project]) -> (String, String) {
-    let scan_root = scan_root
-        .canonicalize()
-        .unwrap_or_else(|_| scan_root.to_path_buf());
-    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-
-    let scan_root_is_git = scan_root.join(".git").exists();
-    let scan_root_is_project = scan_root_is_git
-        || scan_root.join("pubspec.yaml").is_file()
-        || known_projects.iter().any(|p| canon_eq(&p.path, &scan_root));
-
-    if path == scan_root {
-        let name = scan_root
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| scan_root.display().to_string());
-        return (name, String::new());
-    }
-
-    if scan_root_is_project {
-        let name = scan_root
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| scan_root.display().to_string());
-        let sub = path
-            .strip_prefix(&scan_root)
-            .unwrap_or(&path)
-            .display()
-            .to_string();
-        return (name, sub);
-    }
-
-    // Collect all ancestors between scan_root and path (exclusive of scan_root, inclusive of path)
-    let mut ancestors: Vec<PathBuf> = Vec::new();
-    let mut curr = path.as_path();
-    while curr != scan_root {
-        ancestors.push(curr.to_path_buf());
-        if let Some(parent) = curr.parent() {
-            curr = parent;
-        } else {
-            break;
-        }
-    }
-    ancestors.reverse();
-
-    // 1. Look for highest ancestor with .git
-    for anc in &ancestors {
-        if anc.join(".git").exists() {
-            let group_name = anc
-                .strip_prefix(&scan_root)
-                .unwrap_or(anc)
-                .display()
-                .to_string();
-            let sub = path
-                .strip_prefix(anc)
-                .unwrap_or(&path)
-                .display()
-                .to_string();
-            return (group_name, sub);
-        }
-    }
-
-    // 2. Look for highest ancestor that is a known Flutter project
-    for anc in &ancestors {
-        if known_projects.iter().any(|p| canon_eq(&p.path, anc)) {
-            let group_name = anc
-                .strip_prefix(&scan_root)
-                .unwrap_or(anc)
-                .display()
-                .to_string();
-            let sub = path
-                .strip_prefix(anc)
-                .unwrap_or(&path)
-                .display()
-                .to_string();
-            return (group_name, sub);
-        }
-    }
-
-    // 3. Fallback: use first directory under scan_root as group
-    if let Some(top) = ancestors.first() {
-        let group_name = top
-            .strip_prefix(&scan_root)
-            .unwrap_or(top)
-            .display()
-            .to_string();
-        let sub = path
-            .strip_prefix(top)
-            .unwrap_or(&path)
-            .display()
-            .to_string();
-        return (group_name, sub);
-    }
-
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string());
-    (name, String::new())
+    let index = ProjectIndex::new(scan_root, known_projects);
+    index.group_for(path)
 }
 
-/// Every artifact a single project leaves behind, including the ones
-/// `flutter clean` does not remove.
-pub fn for_project(project: &Project, scan_root: &Path, known_projects: &[Project]) -> Vec<Target> {
+pub fn for_project_with_index(project: &Project, index: &ProjectIndex) -> Vec<Target> {
     let root = &project.path;
-    let (group, sub_path) = group_for(root, scan_root, known_projects);
+    let (group, sub_path) = index.group_for(root);
     let mut targets = Vec::new();
 
     let make_label = |artifact: &str| {
@@ -141,7 +162,6 @@ pub fn for_project(project: &Project, scan_root: &Path, known_projects: &[Projec
         }
     };
 
-    // `flutter clean` handles these two together, so they are one row.
     let flutter_managed: Vec<PathBuf> = ["build", ".dart_tool"]
         .iter()
         .map(|d| root.join(d))
@@ -163,8 +183,6 @@ pub fn for_project(project: &Project, scan_root: &Path, known_projects: &[Projec
         );
     }
 
-    // Everything below is left behind by `flutter clean` and must be removed
-    // directly. Each path is still re-checked by the safety gate at deletion.
     let leftovers = [
         "ios/Pods",
         "macos/Pods",
@@ -209,6 +227,13 @@ pub fn for_project(project: &Project, scan_root: &Path, known_projects: &[Projec
     targets
 }
 
+/// Every artifact a single project leaves behind, including the ones
+/// `flutter clean` does not remove.
+pub fn for_project(project: &Project, scan_root: &Path, known_projects: &[Project]) -> Vec<Target> {
+    let index = ProjectIndex::new(scan_root, known_projects);
+    for_project_with_index(project, &index)
+}
+
 /// NDK build directories, which sit at unpredictable depths under `android/`.
 fn find_cxx_dirs(root: &Path) -> Vec<PathBuf> {
     let android = root.join("android");
@@ -226,7 +251,7 @@ fn find_cxx_dirs(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn is_project_artifact(path: &Path, projects: &[Project]) -> bool {
+pub fn is_project_artifact(path: &Path, projects: &[Project]) -> bool {
     for project in projects {
         if canon_eq(path, &project.path.join("build"))
             || canon_eq(path, &project.path.join(".dart_tool"))

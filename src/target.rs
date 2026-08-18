@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 
+use serde::Serialize;
+
 /// How a target is reclaimed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
     /// `flutter clean` in the target's directory, preferring fvm when pinned.
     FlutterClean { uses_fvm: bool },
@@ -18,7 +21,8 @@ pub enum Action {
 }
 
 /// Whether a target may be selected.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", content = "detail", rename_all = "snake_case")]
 pub enum Safety {
     Safe,
     /// Something still depends on this; selection is refused.
@@ -34,7 +38,8 @@ impl Safety {
 }
 
 /// Size of a target, filled in by the background sizer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", content = "bytes", rename_all = "snake_case")]
 pub enum SizeState {
     Pending,
     Known(u64),
@@ -51,7 +56,8 @@ impl SizeState {
 }
 
 /// Where a target came from, used to group and colour the list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Scope {
     Project,
     Orphan,
@@ -59,7 +65,7 @@ pub enum Scope {
 }
 
 /// A reclaimable thing on disk.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Target {
     /// Group heading, e.g. a project name or "Xcode DerivedData".
     pub group: String,

@@ -99,6 +99,12 @@ impl App {
     }
 
     pub fn run(mut self) -> Result<Outcome> {
+        let original_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic_info| {
+            ratatui::restore();
+            original_hook(panic_info);
+        }));
+
         let mut terminal = ratatui::init();
 
         let result = (|| -> Result<()> {

@@ -50,12 +50,57 @@ impl Deleter for FsDeleter {
     }
 }
 
+pub struct TrashDeleter;
+
+impl Deleter for TrashDeleter {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn delete(&self, path: &Path) -> Result<(), String> {
+        trash::delete(path).map_err(|e| e.to_string())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn delete(&self, _path: &Path) -> Result<(), String> {
+        Err("trash is only supported on macOS and Windows".into())
+    }
+}
+
 /// Progress reported while reclaiming. The index identifies the target in the
 /// caller's own list.
 #[derive(Debug, Clone)]
 pub enum Event {
     Started(usize),
     Finished(usize, Result<(), String>),
+}
+
+/// Manages concurrency permits for process-heavy actions.
+#[derive(Clone)]
+struct ProcessPermit(Arc<(Mutex<usize>, std::sync::Condvar)>, usize);
+
+impl ProcessPermit {
+    fn new(max: usize) -> Self {
+        Self(Arc::new((Mutex::new(0), std::sync::Condvar::new())), max)
+    }
+
+    fn acquire(&self) -> ProcessGuard {
+        let (lock, cvar) = &*self.0;
+        let mut active = lock.lock().unwrap();
+        while *active >= self.1 {
+            active = cvar.wait(active).unwrap();
+        }
+        *active += 1;
+        ProcessGuard(Arc::clone(&self.0))
+    }
+}
+
+struct ProcessGuard(Arc<(Mutex<usize>, std::sync::Condvar)>);
+
+impl Drop for ProcessGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.0;
+        let mut active = lock.lock().unwrap();
+        *active -= 1;
+        cvar.notify_one();
+    }
 }
 
 /// Everything the executor needs, kept together so it can cross thread
@@ -121,11 +166,13 @@ pub fn reclaim_all(
     tx: Sender<Event>,
 ) {
     let queue = Arc::new(Mutex::new(jobs.into_iter()));
+    let process_permit = ProcessPermit::new(concurrency.clamp(1, 4));
 
     std::thread::scope(|scope| {
         for _ in 0..concurrency.max(1) {
             let queue = Arc::clone(&queue);
             let tx = tx.clone();
+            let process_permit = process_permit.clone();
 
             scope.spawn(move || {
                 loop {
@@ -138,7 +185,16 @@ pub fn reclaim_all(
                         break;
                     }
 
-                    let result = executor.reclaim(&target);
+                    let result = match &target.action {
+                        Action::FlutterClean { .. }
+                        | Action::FvmRemove { .. }
+                        | Action::Command { .. } => {
+                            let _permit = process_permit.acquire();
+                            executor.reclaim(&target)
+                        }
+                        Action::Delete => executor.reclaim(&target),
+                    };
+
                     if tx.send(Event::Finished(index, result)).is_err() {
                         break;
                     }
